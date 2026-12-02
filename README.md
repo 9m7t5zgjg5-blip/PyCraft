@@ -1,1 +1,47 @@
-This is PyCraft it is a Minecraft clone coded using the assistance of mistral ai no pyhon or any installation needed just download the PyCraft.html file and open it works on windows and mac.
+# PyCraft ⛏️
+
+A Minecraft-style voxel game in a **single HTML file** — no Python, no installs,
+no build steps. Just open `Pycraft.html` in a browser and play. Works on
+Windows and Mac (built with the assistance of [Mistral AI](https://mistral.ai)).
+
+## How to play
+
+1. Download `Pycraft.html` (green **Code** button → **Download ZIP**, or right-click the file → Save as)
+2. Double-click it — it opens in your browser
+3. Click the screen to lock the mouse and start playing
+
+Or play it straight from GitHub with **GitHub Pages**: *Settings → Pages →
+Deploy from a branch → `main` / `(root)` → Save*, then visit
+`https://<your-username>.github.io/PyCraft/Pycraft.html`.
+
+## Controls
+
+| Input | Action |
+|---|---|
+| Click | Lock the mouse / start |
+| `W A S D` | Move |
+| Mouse | Look around |
+| Left click (hold) | Mine block |
+| Right click | Place block |
+| Space | Jump / fly up |
+| `Shift` | Descend (flying) |
+| `Ctrl` | Sprint |
+| Scroll or `1`–`9` | Select hotbar slot |
+| `E` | Open / close inventory |
+| `G` | Toggle inventory mode |
+| `F` | Toggle flying |
+| `H` | Toggle help overlay |
+| `Esc` | Close menus / release mouse |
+
+## Features
+
+- Procedurally generated voxel terrain
+- Mine and place blocks, hotbar with 9 slots
+- Inventory system with crafting/furnace UI
+- Survival-style mode plus a flying mode (`F`)
+- WebGL rendering — runs entirely client-side, nothing is uploaded anywhere
+
+## Tech
+
+Everything — world generation, rendering (raw WebGL), UI — lives in one
+`Pycraft.html` file. Open it in a text editor to see how it works.
