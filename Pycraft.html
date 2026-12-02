@@ -1182,8 +1182,7 @@ function init() {
   }
 
   const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
-  let TILE_PX = 256;
-  while (TILE_PX > 8 && 16 * TILE_PX > maxTex) TILE_PX = TILE_PX / 2;
+  const TILE_PX = 16;
 
   function buildAtlas() {
     const cv = document.createElement("canvas");
@@ -1202,478 +1201,273 @@ function init() {
       const i = (y * TP + x) * 4;
       d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = a === undefined ? 255 : a;
     }
-    function snoise(x, y, sd) {
-      const x0 = Math.floor(x), y0 = Math.floor(y);
-      const fx = x - x0, fy = y - y0;
-      const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
-      const a = hash2i(x0, y0, sd), b = hash2i(x0 + 1, y0, sd), c = hash2i(x0, y0 + 1, sd), e = hash2i(x0 + 1, y0 + 1, sd);
-      return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + e * u) * v;
-    }
 
-    function dirtPixels(d, r) {
+    // 16x16 pixel-art helpers: deterministic per-pixel noise (Minecraft-style)
+    function nz(x, y, sd) { return hash2i(x, y, sd) - 0.5; }
+    function put(d, x, y, c) { px(d, x, y, c[0], c[1], c[2], c[3]); }
+    function rects(d, list) {
+      for (const rc of list)
+        for (let y = rc[1]; y <= rc[3]; y++) for (let x = rc[0]; x <= rc[2]; x++) put(d, x, y, rc[4]);
+    }
+    function noiseFill(d, base, amp, sd) {
       for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 34, y / 34, 21) * 0.65 + snoise(x / 11, y / 11, 22) * 0.35;
-        const v = (n - 0.5) * 34 + (r() * 2 - 1) * 6;
-        let c = [134 + v, 96 + v * 0.9, 67 + v * 0.8];
-        const s = r();
-        if (s < 0.07) c = [110, 78, 50];
-        else if (s < 0.12) c = [155, 118, 83];
-        px(d, x, y, c[0], c[1], c[2]);
+        const n = nz(x, y, sd) * amp;
+        put(d, x, y, [base[0] + n, base[1] + n * 0.96, base[2] + n * 0.9]);
       }
     }
-
-    function stonePixels(d, r, sd) {
+    function stoneBase(d, sd, light) {
       for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 46, y / 46, sd) * 0.6 + snoise(x / 14, y / 14, sd + 1) * 0.4;
-        const v = (n - 0.5) * 30 + (r() * 2 - 1) * 5;
-        px(d, x, y, 127 + v, 127 + v, 127 + v);
+        const patch = (hash2i(x >> 2, y >> 2, sd) - 0.5) * 18;
+        const n = nz(x, y, sd + 1) * 10;
+        const v = light + patch + n;
+        px(d, x, y, v, v, v + 2);
       }
     }
-
-    function plankPixels(d, r, base) {
-      const dark = [base[0] * 0.62, base[1] * 0.62, base[2] * 0.62];
-      const rowH = TP / 4;
+    function dirtBase(d) {
       for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const row = Math.floor(y / rowH);
-        const inSeam = (y % rowH) < rowH * 0.09;
-        const seamX = row % 2 === 0 ? TP * 0.31 : TP * 0.72;
-        const inVSeam = Math.abs(x - seamX) < TP * 0.016;
-        const grain = (snoise(x / 60, y / 5, 31 + row) - 0.5) * 22;
-        const streak = snoise(x / 26, y / 2.2, 41 + row) > 0.72 ? -16 : 0;
-        let c;
-        if (inSeam || inVSeam) c = dark;
-        else c = [base[0] + grain + streak, base[1] + grain + streak, base[2] + grain + streak * 0.8];
-        const v = (r() * 2 - 1) * 5;
-        px(d, x, y, c[0] + v, c[1] + v, c[2] + v);
+        const n = nz(x, y, 21) * 20;
+        const h = hash2i(x, y, 22);
+        let c = [134 + n, 96 + n * 0.9, 67 + n * 0.8];
+        if (h < 0.14) c = [106, 73, 48];
+        else if (h < 0.22) c = [155, 118, 83];
+        put(d, x, y, c);
       }
     }
-
-    paint(TILE_INDEX.grass_top, function (d, r) {
+    function plankBase(d, base, sd) {
+      const dark = [base[0] * 0.55, base[1] * 0.55, base[2] * 0.55];
       for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 30, y / 30, 11) * 0.6 + snoise(x / 9, y / 9, 12) * 0.4;
-        const v = (n - 0.5) * 36;
-        let c = [116 + v, 175 + v, 72 + v * 0.5];
-        if (r() < 0.05) c = [96, 150, 58];
-        else if (r() < 0.03) c = [134, 192, 88];
-        px(d, x, y, c[0], c[1], c[2]);
+        const board = y >> 2;
+        const n = nz(x, y, sd) * 8;
+        let c = [base[0] + n, base[1] + n, base[2] + n];
+        if ((y & 3) === 3 || x === ((board & 1) ? 4 : 11)) c = dark;
+        put(d, x, y, c);
       }
-    });
-    paint(TILE_INDEX.dirt, dirtPixels);
-    paint(TILE_INDEX.stone, function (d, r) { stonePixels(d, r, 51); });
-    paint(TILE_INDEX.cobblestone, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (r() * 2 - 1) * 7;
-        px(d, x, y, 88 + v, 88 + v, 88 + v);
-      }
-      const cell = TP / 4;
-      for (let cy = 0; cy < 4; cy++) for (let cx = 0; cx < 4; cx++) {
-        const g = 108 + Math.floor(r() * 42);
-        const ix = cx * cell + 5 + Math.floor(r() * 6), iy = cy * cell + 5 + Math.floor(r() * 6);
-        const w = cell - 12 - Math.floor(r() * 8), h = cell - 12 - Math.floor(r() * 8);
-        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-          const corner = (x < 6 && y < 6) || (x >= w - 6 && y < 6) || (x < 6 && y >= h - 6) || (x >= w - 6 && y >= h - 6);
-          if (corner && (x % 3 === 0) && (y % 3 === 0)) continue;
-          const edge = x < 5 || y < 5 || x >= w - 5 || y >= h - 5;
-          let v = (r() * 2 - 1) * 6;
-          if (x + y < 12) v += 14;
-          if (x + y > w + h - 14) v -= 16;
-          else if (edge) v -= 6;
-          px(d, ix + x, iy + y, g + v, g + v, g + v);
+    }
+    function oreTile(d, sd, col, hi) {
+      stoneBase(d, sd, 127);
+      const blobs = [[3, 3], [10, 2], [5, 10]];
+      for (let b = 0; b < blobs.length; b++) {
+        const bx = blobs[b][0], by = blobs[b][1];
+        const shape = [[0, 0], [1, 0], [0, 1], [1, 1], [b % 2 ? 2 : -1, 0], [0, b % 2 ? -1 : 2], [b % 2 ? -1 : 2, 1]];
+        for (const s of shape) {
+          put(d, bx + s[0], by + s[1], col);
+          if (hash2i(bx + s[0], by + s[1], sd + 7) < 0.4) put(d, bx + s[0], by + s[1], hi);
         }
       }
-    });
-    paint(TILE_INDEX.sand, function (d, r) {
+    }
+    function barkSide(d, light, dark, sd) {
       for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (snoise(x / 28, y / 28, 61) - 0.5) * 16 + (r() * 2 - 1) * 7 + Math.sin(y / 14) * 3;
-        let c = [219 + v, 207 + v, 163 + v * 0.8];
-        if (r() < 0.05) c = [201, 188, 143];
-        px(d, x, y, c[0], c[1], c[2]);
+        const stripe = (hash2i(x, 0, sd) - 0.5) * 22;
+        const n = nz(x, y, sd + 1) * 8;
+        let c = [light[0] + stripe + n, light[1] + stripe * 0.8 + n, light[2] + stripe * 0.7 + n];
+        if (hash2i(x, y, sd + 2) < 0.08) c = dark;
+        put(d, x, y, c);
       }
-    });
-    paint(TILE_INDEX.gravel, function (d, r) {
+    }
+    function logTopTile(d, barkCol, wood, sd) {
       for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 15, y / 15, 71) * 0.7 + snoise(x / 6, y / 6, 72) * 0.3;
+        const r = Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5));
+        const n = nz(x, y, sd) * 8;
         let c;
-        if (n > 0.66) c = [162, 154, 150];
-        else if (n > 0.5) c = [136, 126, 126];
-        else if (n > 0.34) c = [117, 108, 105];
-        else c = [94, 86, 84];
-        const v = (r() * 2 - 1) * 6;
-        px(d, x, y, c[0] + v, c[1] + v, c[2] + v);
+        if (r > 6.5) c = [barkCol[0] + n, barkCol[1] + n, barkCol[2] + n];
+        else if (Math.abs(r - 5) < 0.6 || Math.abs(r - 3) < 0.6) c = [wood[0] * 0.78, wood[1] * 0.78, wood[2] * 0.78];
+        else c = [wood[0] + n, wood[1] + n, wood[2] + n];
+        put(d, x, y, c);
       }
-    });
-    paint(TILE_INDEX.bedrock, function (d, r) {
+    }
+    function leafTile(d, base, dark, sd) {
       for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 22, y / 22, 81) * 0.7 + snoise(x / 8, y / 8, 82) * 0.3;
-        let g = n > 0.62 ? 105 : (n > 0.45 ? 78 : (n > 0.28 ? 55 : 38));
-        g += (r() * 2 - 1) * 6;
-        px(d, x, y, g, g, g);
+        const h = hash2i(x, y, sd);
+        let c = base;
+        if (h < 0.22) c = dark;
+        else if (h < 0.3) c = [dark[0] * 0.6, dark[1] * 0.6, dark[2] * 0.6];
+        else if (h > 0.84) c = [base[0] + 18, base[1] + 18, base[2] + 14];
+        put(d, x, y, c);
       }
-    });
+    }
 
-    paint(TILE_INDEX.grass_side, function (d, r) {
-      dirtPixels(d, r);
+    // ---- terrain ----
+    paint(TILE_INDEX.grass_top, function (d) {
+      noiseFill(d, [124, 189, 86], 26, 31);
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++)
+        if (hash2i(x, y, 32) < 0.12) put(d, x, y, [96, 152, 62]);
+    });
+    paint(TILE_INDEX.dirt, function (d) { dirtBase(d); });
+    paint(TILE_INDEX.grass_side, function (d) {
+      dirtBase(d);
       for (let x = 0; x < TP; x++) {
-        const depth = TP * 0.22 + snoise(x / 9, 0, 91) * TP * 0.16 + r() * TP * 0.05;
-        for (let y = 0; y < depth; y++) {
-          const n = snoise(x / 12, y / 12, 92);
-          const v = (n - 0.5) * 30 + (r() * 2 - 1) * 8;
-          px(d, x, y, 110 + v, 172 + v, 70 + v * 0.5);
+        const h = 2 + Math.floor(hash2i(x, 1, 41) * 3);
+        for (let y = 0; y < h; y++) {
+          const n = nz(x, y, 31) * 20;
+          put(d, x, y, [124 + n, 189 + n, 86 + n]);
         }
       }
     });
-
-    function bark(name, light, dark, lenticel) {
-      paint(TILE_INDEX[name], function (d, r) {
-        const sd = TILE_INDEX[name] * 3 + 5;
-        for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-          const wob = Math.sin(y / 34 + snoise(x / 20, y / 20, sd) * 4) * 5;
-          const t = snoise((x + wob) / 11, y / 110, sd + 1);
-          const base = t > 0.52 ? dark : light;
-          const v = (r() * 2 - 1) * 6 + (snoise(x / 8, y / 8, sd + 2) - 0.5) * 14;
-          px(d, x, y, base[0] + v, base[1] + v, base[2] + v);
+    paint(TILE_INDEX.stone, function (d) { stoneBase(d, 51, 127); });
+    paint(TILE_INDEX.cobblestone, function (d) {
+      noiseFill(d, [88, 88, 90], 10, 61);
+      const stones = [[0, 0, 6, 5, 136], [7, 0, 12, 4, 124], [13, 0, 15, 6, 140], [0, 6, 3, 10, 128], [4, 5, 10, 11, 134], [11, 7, 15, 12, 126], [0, 11, 5, 15, 132], [6, 12, 10, 15, 140], [11, 13, 15, 15, 130]];
+      for (const s of stones)
+        for (let y = s[1]; y <= s[3]; y++) for (let x = s[0]; x <= s[2]; x++) {
+          const edge = x === s[0] || x === s[2] || y === s[1] || y === s[3];
+          const v = s[4] + nz(x, y, 62) * 14 - (edge ? 22 : 0);
+          px(d, x, y, v, v, v + 2);
         }
-        if (lenticel) for (let i = 0; i < 10; i++) {
-          const y = Math.floor(r() * (TP - 8)), x = Math.floor(r() * (TP - 40)), ln = 20 + Math.floor(r() * 30);
-          for (let k = 0; k < ln; k++) {
-            const v = (r() * 2 - 1) * 8;
-            px(d, x + k, y + (r() < 0.2 ? 1 : 0), lenticel[0] + v, lenticel[1] + v, lenticel[2] + v);
-          }
+    });
+    paint(TILE_INDEX.sand, function (d) {
+      noiseFill(d, [219, 207, 163], 14, 71);
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++)
+        if (hash2i(x, y, 72) < 0.1) put(d, x, y, [196, 182, 138]);
+    });
+    paint(TILE_INDEX.gravel, function (d) {
+      const pal = [[126, 124, 122], [108, 104, 100], [142, 138, 134], [96, 86, 74], [150, 148, 146]];
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++)
+        put(d, x, y, pal[Math.floor(hash2i(x >> 1, y >> 1, 81) * pal.length)]);
+    });
+    paint(TILE_INDEX.bedrock, function (d) {
+      const pal = [[84, 84, 84], [51, 51, 51], [30, 30, 30], [118, 118, 118]];
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++)
+        put(d, x, y, pal[Math.floor(hash2i(x >> 1, y >> 1, 91) * pal.length)]);
+    });
+
+    // ---- trees ----
+    paint(TILE_INDEX.oak_log, function (d) { barkSide(d, [107, 81, 49], [76, 57, 34], 101); });
+    paint(TILE_INDEX.oak_log_top, function (d) { logTopTile(d, [107, 81, 49], [178, 142, 90], 102); });
+    paint(TILE_INDEX.oak_planks, function (d) { plankBase(d, [162, 131, 79], 111); });
+    paint(TILE_INDEX.oak_leaves, function (d) { leafTile(d, [70, 130, 45], [38, 80, 25], 112); });
+    paint(TILE_INDEX.dark_oak_log, function (d) { barkSide(d, [66, 48, 28], [42, 30, 18], 103); });
+    paint(TILE_INDEX.dark_oak_log_top, function (d) { logTopTile(d, [66, 48, 28], [104, 78, 48], 104); });
+    paint(TILE_INDEX.dark_oak_planks, function (d) { plankBase(d, [68, 48, 28], 113); });
+    paint(TILE_INDEX.dark_oak_leaves, function (d) { leafTile(d, [46, 96, 34], [24, 56, 18], 114); });
+    paint(TILE_INDEX.acacia_log, function (d) { barkSide(d, [108, 84, 78], [70, 52, 48], 105); });
+    paint(TILE_INDEX.acacia_log_top, function (d) { logTopTile(d, [108, 84, 78], [172, 96, 60], 106); });
+    paint(TILE_INDEX.acacia_planks, function (d) { plankBase(d, [168, 90, 50], 115); });
+    paint(TILE_INDEX.acacia_leaves, function (d) { leafTile(d, [98, 144, 50], [56, 96, 28], 116); });
+    paint(TILE_INDEX.cherry_log, function (d) { barkSide(d, [60, 38, 48], [38, 24, 32], 107); });
+    paint(TILE_INDEX.cherry_log_top, function (d) { logTopTile(d, [60, 38, 48], [210, 130, 140], 108); });
+    paint(TILE_INDEX.cherry_planks, function (d) { plankBase(d, [222, 178, 186], 117); });
+    paint(TILE_INDEX.cherry_leaves, function (d) { leafTile(d, [228, 160, 176], [178, 108, 126], 118); });
+
+    // ---- environment ----
+    paint(TILE_INDEX.water, function (d) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const wave = (y & 3) === 1 && hash2i(x, y, 121) < 0.5;
+        const n = nz(x, y, 122) * 12;
+        put(d, x, y, wave ? [92 + n, 146 + n, 236 + n] : [60 + n, 116 + n, 224 + n], 210);
+      }
+    });
+    paint(TILE_INDEX.glass, function (d) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const edge = x === 0 || y === 0 || x === TP - 1 || y === TP - 1;
+        if (edge) put(d, x, y, [218, 232, 236]);
+        else if ((x - y === 2 && x > 3 && x < 10) || (x - y === 3 && x > 6 && x < 12)) put(d, x, y, [255, 255, 255], 150);
+        else px(d, x, y, 255, 255, 255, 0);
+      }
+    });
+    paint(TILE_INDEX.bricks, function (d) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const row = y >> 2;
+        const off = (row & 1) ? 4 : 0;
+        const brick = hash2i(x >> 3, row, 131);
+        const n = nz(x, y, 132) * 10;
+        if ((y & 3) === 3 || ((x + off) & 7) === 7) put(d, x, y, [150, 148, 144]);
+        else put(d, x, y, [144 + n + brick * 18, 90 + n * 0.8 + brick * 10, 76 + n * 0.7 + brick * 10]);
+      }
+    });
+    paint(TILE_INDEX.sandstone_top, function (d) { noiseFill(d, [246, 238, 201], 8, 141); });
+    paint(TILE_INDEX.sandstone, function (d) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = nz(x, y, 142) * 8;
+        let c = [231 + n, 222 + n, 187 + n];
+        if (y < 2) c = [246, 238, 201];
+        else if (y === 2) c = [210, 198, 158];
+        else if (y === 9 || y === 10) c = [216, 204, 164];
+        put(d, x, y, c);
+      }
+    });
+    paint(TILE_INDEX.sandstone_bottom, function (d) { noiseFill(d, [216, 205, 166], 8, 143); });
+    paint(TILE_INDEX.coal_ore, function (d) { oreTile(d, 151, [44, 44, 46], [70, 70, 74]); });
+    paint(TILE_INDEX.iron_ore, function (d) { oreTile(d, 152, [196, 158, 132], [226, 196, 170]); });
+    paint(TILE_INDEX.gold_ore, function (d) { oreTile(d, 153, [248, 226, 70], [255, 244, 140]); });
+    paint(TILE_INDEX.diamond_ore, function (d) { oreTile(d, 154, [98, 226, 220], [170, 244, 240]); });
+    paint(TILE_INDEX.deepslate, function (d) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const stripe = (hash2i(x, 0, 161) - 0.5) * 16;
+        const n = nz(x, y, 162) * 6;
+        const v = 82 + stripe + n;
+        put(d, x, y, v, v, v + 5);
+      }
+    });
+
+    // ---- utility blocks ----
+    paint(TILE_INDEX.crafting_top, function (d) {
+      plankBase(d, [172, 136, 84], 171);
+      const line = [94, 68, 38];
+      for (const gx of [5, 10]) for (let y = 1; y < 15; y++) put(d, gx, y, line);
+      for (const gy of [5, 10]) for (let x = 1; x < 15; x++) put(d, x, gy, line);
+      for (let i = 0; i < TP; i++) { put(d, i, 0, line); put(d, i, 15, line); put(d, 0, i, line); put(d, 15, i, line); }
+    });
+    paint(TILE_INDEX.crafting_side, function (d) {
+      plankBase(d, [162, 131, 79], 172);
+      rects(d, [[2, 2, 6, 6, [120, 120, 124]], [9, 3, 13, 5, [140, 96, 60]], [10, 6, 12, 10, [96, 70, 40]]]);
+    });
+    paint(TILE_INDEX.furnace_top, function (d) {
+      stoneBase(d, 181, 108);
+      for (let i = 0; i < TP; i++) { px(d, i, 0, 70, 70, 72); px(d, i, 15, 70, 70, 72); px(d, 0, i, 70, 70, 72); px(d, 15, i, 70, 70, 72); }
+    });
+    paint(TILE_INDEX.furnace_side, function (d) { stoneBase(d, 182, 112); });
+    paint(TILE_INDEX.furnace_front, function (d) {
+      stoneBase(d, 183, 118);
+      rects(d, [[3, 6, 12, 6, [140, 140, 142]], [5, 3, 10, 4, [80, 80, 82]], [4, 7, 11, 13, [26, 24, 24]], [4, 14, 11, 14, [90, 90, 92]]]);
+    });
+
+    // ---- mobs ----
+    paint(TILE_INDEX.pig_skin, function (d) { noiseFill(d, [238, 164, 155], 12, 201); });
+    paint(TILE_INDEX.pig_face, function (d) {
+      noiseFill(d, [238, 164, 155], 12, 202);
+      rects(d, [[1, 4, 2, 5, [255, 255, 255]], [13, 4, 14, 5, [255, 255, 255]], [2, 4, 2, 5, [40, 36, 44]], [13, 4, 13, 5, [40, 36, 44]]]);
+      rects(d, [[5, 8, 10, 12, [241, 181, 171]], [6, 9, 6, 11, [122, 54, 62]], [9, 9, 9, 11, [122, 54, 62]]]);
+    });
+    paint(TILE_INDEX.sheep_wool, function (d) {
+      noiseFill(d, [228, 228, 228], 18, 211);
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++)
+        if (hash2i(x >> 1, y >> 1, 212) < 0.2) put(d, x, y, [205, 205, 205]);
+    });
+    paint(TILE_INDEX.sheep_face, function (d) {
+      noiseFill(d, [226, 226, 226], 14, 213);
+      for (let y = 5; y < 15; y++) for (let x = 4; x < 12; x++) {
+        const n = nz(x, y, 214) * 10;
+        put(d, x, y, [204 + n, 184 + n, 166 + n]);
+      }
+      rects(d, [[5, 7, 6, 8, [30, 30, 34]], [9, 7, 10, 8, [30, 30, 34]], [7, 12, 8, 13, [222, 160, 160]]]);
+    });
+    paint(TILE_INDEX.cow_hide, function (d) {
+      noiseFill(d, [77, 53, 34], 12, 221);
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++)
+        if (hash2i(x >> 2, y >> 2, 222) > 0.78) {
+          const n = nz(x, y, 223) * 8;
+          put(d, x, y, [202 + n, 198 + n, 192 + n]);
         }
-      });
-    }
-    bark("oak_log", [109, 85, 50], [85, 66, 40]);
-    bark("dark_oak_log", [56, 44, 26], [38, 30, 18]);
-    bark("acacia_log", [108, 100, 90], [82, 76, 68]);
-    bark("cherry_log", [52, 40, 50], [38, 30, 38], [226, 158, 170]);
-
-    function logTop(name, light, dark, barkCol) {
-      paint(TILE_INDEX[name], function (d, r) {
-        const c = TP / 2 - 0.5;
-        for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-          const m = Math.max(Math.abs(x - c), Math.abs(y - c));
-          let base;
-          if (m > TP * 0.44) base = barkCol;
-          else base = Math.floor(m / (TP / 14)) % 2 === 0 ? light : dark;
-          const v = (r() * 2 - 1) * 6 + (snoise(x / 10, y / 10, 5) - 0.5) * 10;
-          px(d, x, y, base[0] + v, base[1] + v, base[2] + v);
-        }
-      });
-    }
-    logTop("oak_log_top", [152, 123, 73], [109, 85, 50], [85, 66, 40]);
-    logTop("dark_oak_log_top", [98, 74, 45], [60, 47, 28], [38, 30, 18]);
-    logTop("acacia_log_top", [184, 113, 66], [148, 88, 50], [82, 76, 68]);
-    logTop("cherry_log_top", [226, 183, 190], [168, 120, 130], [52, 40, 50]);
-
-    paint(TILE_INDEX.oak_planks, function (d, r) { plankPixels(d, r, [162, 131, 79]); });
-    paint(TILE_INDEX.dark_oak_planks, function (d, r) { plankPixels(d, r, [68, 48, 28]); });
-    paint(TILE_INDEX.acacia_planks, function (d, r) { plankPixels(d, r, [168, 90, 50]); });
-    paint(TILE_INDEX.cherry_planks, function (d, r) { plankPixels(d, r, [222, 178, 186]); });
-
-    function leaves(name, base, highlight, flower) {
-      paint(TILE_INDEX[name], function (d, r) {
-        for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-          const n = snoise(x / 18, y / 18, 7) * 0.6 + snoise(x / 7, y / 7, 8) * 0.4;
-          const v = (n - 0.5) * 44;
-          let c = [base[0] + v, base[1] + v, base[2] + v];
-          if (highlight && r() < 0.16) c = highlight;
-          if (flower && r() < 0.045) c = flower;
-          px(d, x, y, c[0], c[1], c[2], r() < 0.12 ? 0 : 255);
-        }
-      });
-    }
-    leaves("oak_leaves", [60, 110, 38], [84, 138, 52]);
-    leaves("dark_oak_leaves", [42, 82, 28], [58, 104, 38]);
-    leaves("acacia_leaves", [102, 124, 46], [126, 148, 58]);
-    leaves("cherry_leaves", [233, 158, 174], [246, 190, 202], [248, 238, 244]);
-
-    paint(TILE_INDEX.water, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const ax = x / TP * Math.PI * 2, ay = y / TP * Math.PI * 2;
-        const wave = Math.sin(ax * 2 + Math.sin(ay * 3) * 0.8) * 0.6 + Math.sin(ay * 2 + Math.sin(ax * 3) * 0.6) * 0.4;
-        const v = wave * 14 + (r() * 2 - 1) * 5;
-        px(d, x, y, 56 + v, 110 + v, 226 + v, 178);
-      }
     });
-
-    paint(TILE_INDEX.glass, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) px(d, x, y, 0, 0, 0, 0);
-      for (let i = 0; i < TP; i++) for (let k = 0; k < 10; k++) {
-        px(d, i, k, 165, 189, 199); px(d, i, TP - 1 - k, 165, 189, 199);
-        px(d, k, i, 165, 189, 199); px(d, TP - 1 - k, i, 165, 189, 199);
+    paint(TILE_INDEX.cow_face, function (d) {
+      noiseFill(d, [77, 53, 34], 12, 224);
+      rects(d, [[2, 4, 3, 6, [28, 24, 26]], [12, 4, 13, 6, [28, 24, 26]]]);
+      for (let y = 0; y < 3; y++) for (let x = 5; x < 11; x++) {
+        const n = nz(x, y, 225) * 8;
+        put(d, x, y, [206 + n, 202 + n, 196 + n]);
       }
-      for (let i = 0; i < TP * 0.5; i++) {
-        const x = TP * 0.68 - i, y = TP * 0.12 + i * 1.6;
-        px(d, x, y, 222, 236, 240, 200); px(d, x + 1, y, 222, 236, 240, 140); px(d, x, y + 1, 222, 236, 240, 140);
-      }
-      for (let i = 0; i < TP * 0.3; i++) {
-        const x = TP * 0.4 - i, y = TP * 0.5 + i * 1.6;
-        px(d, x, y, 222, 236, 240, 120);
-      }
+      rects(d, [[3, 8, 12, 15, [206, 196, 186]], [5, 11, 6, 13, [152, 112, 112]], [9, 11, 10, 13, [152, 112, 112]]]);
     });
-
-    paint(TILE_INDEX.bricks, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (r() * 2 - 1) * 8;
-        px(d, x, y, 144 + v, 138 + v, 132 + v);
-      }
-      const bh = TP / 4, mw = TP / 26;
-      for (let row = 0; row < 4; row++) {
-        const off = row % 2 === 0 ? 0 : TP / 4;
-        for (let bi = -1; bi <= 1; bi++) {
-          const bx = bi * TP / 2 + off;
-          const c = [150 + (r() * 2 - 1) * 12, 84 + (r() * 2 - 1) * 12, 66 + (r() * 2 - 1) * 12];
-          for (let y = row * bh + mw; y < (row + 1) * bh - mw * 0.5; y++)
-            for (let x = Math.max(0, bx + mw); x < Math.min(TP, bx + TP / 2 - mw); x++) {
-              const v = (r() * 2 - 1) * 9;
-              px(d, x, y, c[0] + v, c[1] + v, c[2] + v);
-            }
-        }
-      }
+    paint(TILE_INDEX.chicken_body, function (d) { noiseFill(d, [240, 238, 228], 10, 231); });
+    paint(TILE_INDEX.chicken_face, function (d) {
+      noiseFill(d, [240, 238, 228], 10, 232);
+      rects(d, [[3, 4, 4, 5, [24, 22, 26]], [11, 4, 12, 5, [24, 22, 26]], [6, 11, 9, 13, [214, 66, 66]]]);
     });
-
-    function sandstone(name, top, bottom) {
-      paint(TILE_INDEX[name], function (d, r) {
-        for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-          const v = (snoise(x / 24, y / 24, 61) - 0.5) * 12 + (r() * 2 - 1) * 5;
-          px(d, x, y, 222 + v, 210 + v, 166 + v);
-        }
-        if (top) {
-          for (let i = 0; i < TP; i++) {
-            for (let k = 0; k < 10; k++) px(d, i, k, 234, 222, 178);
-            for (let k = 0; k < 6; k++) px(d, i, TP - 1 - k, 210, 198, 152);
-          }
-        } else if (bottom) {
-          for (let i = 0; i < TP; i++) for (let k = 0; k < 10; k++) px(d, i, TP - 1 - k, 200, 188, 144);
-        } else {
-          for (const yy of [TP * 0.08, TP * 0.92]) for (let x = 0; x < TP; x++) for (let k = 0; k < 6; k++) px(d, x, yy + k, 204, 192, 148);
-          for (let band = 1; band < 4; band++) {
-            const yb = band * TP / 4 + Math.floor(r() * 8);
-            for (let x = 0; x < TP; x++) {
-              if (r() < 0.7) px(d, x, yb, 208, 195, 150);
-              if (r() < 0.4) px(d, x, yb + 1, 214, 202, 158);
-            }
-          }
-        }
-      });
-    }
-    sandstone("sandstone_top", true, false);
-    sandstone("sandstone", false, false);
-    sandstone("sandstone_bottom", false, true);
-
-    function ore(name, color, hi, lo) {
-      paint(TILE_INDEX[name], function (d, r) {
-        stonePixels(d, r, 51);
-        for (let i = 0; i < 5; i++) {
-          const cy = TP * 0.15 + r() * TP * 0.7, cx = TP * 0.15 + r() * TP * 0.7;
-          const rad = TP * (0.06 + r() * 0.05);
-          for (let dy = -rad - 2; dy <= rad + 2; dy++) for (let dx = -rad - 2; dx <= rad + 2; dx++) {
-            const dist = (Math.abs(dx) + Math.abs(dy)) / (rad * 1.4) + (r() - 0.5) * 0.4;
-            if (dist > 1) continue;
-            const shade = dx + dy < -rad * 0.4 ? hi : (dx + dy > rad * 0.4 ? lo : color);
-            const v = (r() * 2 - 1) * 8;
-            px(d, cx + dx, cy + dy, shade[0] + v, shade[1] + v, shade[2] + v);
-          }
-        }
-      });
-    }
-    ore("coal_ore", [46, 46, 46], [66, 66, 66], [28, 28, 28]);
-    ore("iron_ore", [206, 166, 140], [228, 196, 172], [168, 128, 100]);
-    ore("gold_ore", [250, 222, 80], [252, 240, 150], [200, 170, 40]);
-    ore("diamond_ore", [98, 231, 240], [190, 250, 252], [60, 180, 200]);
-
-    paint(TILE_INDEX.deepslate, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const t = snoise(x / 7 + Math.floor(y / 90) * 0.3, y / 70, 3);
-        const v = (snoise(x / 30, y / 30, 4) - 0.5) * 14 + (r() * 2 - 1) * 5;
-        const c = t < 0.36 ? [56 + v, 56 + v, 62 + v] : [72 + v, 72 + v, 78 + v];
-        px(d, x, y, c[0], c[1], c[2]);
-      }
-    });
-
-    paint(TILE_INDEX.crafting_top, function (d, r) {
-      plankPixels(d, r, [168, 136, 82]);
-      const g = [92, 70, 40];
-      for (let i = 0; i < TP; i++) for (let k = 0; k < 10; k++) {
-        px(d, i, k, g[0], g[1], g[2]); px(d, i, TP - 1 - k, g[0], g[1], g[2]);
-        px(d, k, i, g[0], g[1], g[2]); px(d, TP - 1 - k, i, g[0], g[1], g[2]);
-      }
-      for (let li = 1; li <= 2; li++) {
-        const p = Math.floor(TP * li / 3);
-        for (let k = -3; k <= 3; k++)
-          for (let i = 10; i < TP - 10; i++) { px(d, i, p + k, g[0], g[1], g[2]); px(d, p + k, i, g[0], g[1], g[2]); }
-      }
-    });
-
-    paint(TILE_INDEX.crafting_side, function (d, r) {
-      plankPixels(d, r, [162, 131, 79]);
-      for (let i = 0; i < TP; i++) for (let k = 0; k < 12; k++) px(d, i, k, 104, 82, 48);
-      for (let y = TP * 0.42; y < TP * 0.62; y++) for (let x = TP * 0.14; x < TP * 0.44; x++) {
-        const v = (r() * 2 - 1) * 8;
-        px(d, x, y, 150 + v, 150 + v, 156 + v);
-      }
-      for (let x = TP * 0.14; x < TP * 0.44; x += 8)
-        for (let y = TP * 0.62; y < TP * 0.66; y++) px(d, x + (y - TP * 0.62) * 1.5, y, 120, 120, 126);
-      for (let y = TP * 0.46; y < TP * 0.58; y++) for (let x = TP * 0.40; x < TP * 0.50; x++) px(d, x, y, 104, 78, 47);
-      for (let y = TP * 0.40; y < TP * 0.52; y++) for (let x = TP * 0.62; x < TP * 0.82; x++) {
-        const v = (r() * 2 - 1) * 8;
-        px(d, x, y, 120 + v, 120 + v, 126 + v);
-      }
-      for (let y = TP * 0.52; y < TP * 0.72; y++) for (let x = TP * 0.69; x < TP * 0.75; x++) px(d, x, y, 104, 78, 47);
-    });
-
-    paint(TILE_INDEX.furnace_top, function (d, r) {
-      stonePixels(d, r, 91);
-      for (let i = 0; i < TP; i++) for (let k = 0; k < TP * 0.05; k++) {
-        px(d, i, k, 88, 88, 90); px(d, i, TP - 1 - k, 88, 88, 90);
-        px(d, k, i, 88, 88, 90); px(d, TP - 1 - k, i, 88, 88, 90);
-      }
-    });
-
-    paint(TILE_INDEX.furnace_side, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 40, y / 40, 95) * 0.6 + snoise(x / 12, y / 12, 96) * 0.4;
-        const v = (n - 0.5) * 24 + (r() * 2 - 1) * 5;
-        px(d, x, y, 102 + v, 102 + v, 104 + v);
-      }
-    });
-
-    paint(TILE_INDEX.furnace_front, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 40, y / 40, 95) * 0.6 + snoise(x / 12, y / 12, 96) * 0.4;
-        const v = (n - 0.5) * 24 + (r() * 2 - 1) * 5;
-        px(d, x, y, 102 + v, 102 + v, 104 + v);
-      }
-      for (let y = TP * 0.42; y < TP * 0.86; y++) for (let x = TP * 0.22; x < TP * 0.78; x++) {
-        const dark = y > TP * 0.46 && y < TP * 0.82 && x > TP * 0.26 && x < TP * 0.74;
-        const v = (r() * 2 - 1) * 6;
-        if (dark) px(d, x, y, 28 + v, 26 + v, 26 + v);
-        else px(d, x, y, 72 + v, 72 + v, 74 + v);
-      }
-    });
-
-    paint(TILE_INDEX.pig_skin, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (snoise(x / 30, y / 30, 101) - 0.5) * 18 + (r() * 2 - 1) * 5;
-        px(d, x, y, 238 + v * 0.6, 164 + v, 155 + v);
-      }
-    });
-
-    paint(TILE_INDEX.pig_face, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (snoise(x / 30, y / 30, 101) - 0.5) * 18 + (r() * 2 - 1) * 5;
-        px(d, x, y, 238 + v * 0.6, 164 + v, 155 + v);
-      }
-      for (let y = TP * 0.24; y < TP * 0.4; y++) {
-        for (let x = TP * 0.13; x < TP * 0.26; x++) px(d, x, y, 26, 26, 32);
-        for (let x = TP * 0.74; x < TP * 0.87; x++) px(d, x, y, 26, 26, 32);
-      }
-      for (let y = TP * 0.48; y < TP * 0.74; y++) for (let x = TP * 0.3; x < TP * 0.7; x++) {
-        const v = (r() * 2 - 1) * 6;
-        px(d, x, y, 250, 192 + v, 202 + v);
-      }
-      for (let y = TP * 0.54; y < TP * 0.68; y++) {
-        for (let x = TP * 0.38; x < TP * 0.44; x++) px(d, x, y, 122, 54, 62);
-        for (let x = TP * 0.56; x < TP * 0.62; x++) px(d, x, y, 122, 54, 62);
-      }
-    });
-
-    paint(TILE_INDEX.sheep_wool, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 16, y / 16, 111) * 0.6 + snoise(x / 6, y / 6, 112) * 0.4;
-        const g = 226 + (n - 0.5) * 44 + (r() * 2 - 1) * 6;
-        px(d, x, y, g, g, g - 6);
-      }
-    });
-
-    paint(TILE_INDEX.sheep_face, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        let cr, cg, cb;
-        if (y < TP * 0.3) {
-          const n = snoise(x / 16, y / 16, 111) * 0.6 + snoise(x / 6, y / 6, 112) * 0.4;
-          const g = 226 + (n - 0.5) * 40 + (r() * 2 - 1) * 5;
-          cr = g; cg = g; cb = g - 6;
-        } else {
-          const v = (snoise(x / 20, y / 20, 113) - 0.5) * 16 + (r() * 2 - 1) * 5;
-          cr = 224 + v; cg = 210 + v; cb = 200 + v;
-        }
-        px(d, x, y, cr, cg, cb);
-      }
-      for (let y = TP * 0.42; y < TP * 0.56; y++) {
-        for (let x = TP * 0.16; x < TP * 0.3; x++) px(d, x, y, 30, 30, 36);
-        for (let x = TP * 0.7; x < TP * 0.84; x++) px(d, x, y, 30, 30, 36);
-      }
-      for (let y = TP * 0.8; y < TP * 0.92; y++) for (let x = TP * 0.42; x < TP * 0.58; x++) px(d, x, y, 208, 170, 170);
-    });
-
-    paint(TILE_INDEX.cow_hide, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 26, y / 26, 121) * 0.7 + snoise(x / 9, y / 9, 122) * 0.3;
-        const v = (r() * 2 - 1) * 6;
-        if (n > 0.64) px(d, x, y, 224 + v, 220 + v, 210 + v);
-        else px(d, x, y, 80 + v, 58 + v, 42 + v);
-      }
-    });
-
-    paint(TILE_INDEX.cow_face, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const n = snoise(x / 26, y / 26, 121) * 0.7 + snoise(x / 9, y / 9, 122) * 0.3;
-        const v = (r() * 2 - 1) * 6;
-        let cr, cg, cb;
-        if (y > TP * 0.72) { cr = 216 + v; cg = 198 + v; cb = 188 + v; }
-        else if (Math.abs(x - TP * 0.5) < TP * 0.1 && y > TP * 0.12) { cr = 228 + v; cg = 224 + v; cb = 214 + v; }
-        else if (n > 0.7) { cr = 224 + v; cg = 220 + v; cb = 210 + v; }
-        else { cr = 80 + v; cg = 58 + v; cb = 42 + v; }
-        px(d, x, y, cr, cg, cb);
-      }
-      for (let y = TP * 0.3; y < TP * 0.44; y++) {
-        for (let x = TP * 0.12; x < TP * 0.26; x++) px(d, x, y, 26, 26, 30);
-        for (let x = TP * 0.74; x < TP * 0.88; x++) px(d, x, y, 26, 26, 30);
-      }
-      for (let y = TP * 0.8; y < TP * 0.9; y++) {
-        for (let x = TP * 0.36; x < TP * 0.42; x++) px(d, x, y, 152, 112, 112);
-        for (let x = TP * 0.58; x < TP * 0.64; x++) px(d, x, y, 152, 112, 112);
-      }
-    });
-
-    paint(TILE_INDEX.chicken_body, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (snoise(x / 24, y / 24, 131) - 0.5) * 14 + (r() * 2 - 1) * 4;
-        px(d, x, y, 244 + v, 240 + v, 230 + v);
-      }
-    });
-
-    paint(TILE_INDEX.chicken_face, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (r() * 2 - 1) * 4;
-        px(d, x, y, 244 + v, 240 + v, 230 + v);
-      }
-      for (let y = TP * 0.26; y < TP * 0.42; y++) {
-        for (let x = TP * 0.16; x < TP * 0.32; x++) px(d, x, y, 22, 22, 26);
-        for (let x = TP * 0.68; x < TP * 0.84; x++) px(d, x, y, 22, 22, 26);
-      }
-      for (let y = TP * 0.72; y < TP * 0.9; y++) for (let x = TP * 0.36; x < TP * 0.64; x++) px(d, x, y, 214, 66, 66);
-    });
-
-    paint(TILE_INDEX.chicken_beak, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (r() * 2 - 1) * 8;
-        px(d, x, y, 238 + v, 168 + v, 40 + v);
-      }
-    });
-
-    paint(TILE_INDEX.chicken_legs, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (r() * 2 - 1) * 10;
-        px(d, x, y, 230 + v, 158 + v, 44 + v);
-      }
-    });
-
-    paint(TILE_INDEX.chicken_wing, function (d, r) {
-      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
-        const v = (snoise(x / 20, y / 20, 141) - 0.5) * 20 + (r() * 2 - 1) * 5;
-        px(d, x, y, 236 + v, 230 + v, 216 + v);
-      }
+    paint(TILE_INDEX.chicken_beak, function (d) { noiseFill(d, [232, 160, 40], 10, 233); });
+    paint(TILE_INDEX.chicken_legs, function (d) { noiseFill(d, [226, 155, 42], 12, 234); });
+    paint(TILE_INDEX.chicken_wing, function (d) {
+      noiseFill(d, [234, 232, 222], 10, 235);
+      for (let x = 0; x < TP; x++) px(d, x, 15, 208, 206, 196);
     });
 
     return cv;
