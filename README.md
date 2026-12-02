@@ -36,7 +36,13 @@ Deploy from a branch → `main` / `(root)` → Save*, then visit
 ## Features
 
 - Procedurally generated voxel terrain
+- **Day/night cycle** — the sky, fog and lighting change; watch for sunrise and sunset
 - Animals: pigs, sheep, cows and **chickens** roaming the world (chickens drop raw chicken — cook it in a furnace)
+- **Monsters**: zombies and skeletons spawn **only in caves** — zombies chase and hit you, skeletons shoot arrows. Both burn in sunlight, so stay in the light!
+- **Deepslate layer** below y=0 with all four deepslate ore variants (coal, iron, gold, diamond)
+- **Amethyst geodes** hidden deep underground — hollow crystal caves ringed with calcite
+- **Water flows**: dig into a lake and it drains and pours realistically
+- **Falling sand and gravel**: remove the block underneath and they come tumbling down
 - Mine and place blocks, hotbar with 9 slots
 - Inventory system with crafting/furnace UI
 - **Creative mode** (`G`): unlimited blocks and you can't die — toggle back to Survival any time

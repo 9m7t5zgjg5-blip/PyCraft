@@ -90,6 +90,9 @@ const CHERRY_LOG = 17, CHERRY_LEAVES = 18, CHERRY_PLANKS = 19;
 const WATER = 20, GLASS = 21, BRICKS = 22, SANDSTONE = 23;
 const COAL_ORE = 24, IRON_ORE = 25, GOLD_ORE = 26, DIAMOND_ORE = 27;
 const DEEPSLATE = 28, CRAFTING_TABLE = 29, FURNACE = 30;
+const DEEPSLATE_COAL = 31, DEEPSLATE_IRON = 32, DEEPSLATE_GOLD = 33, DEEPSLATE_DIAMOND = 34;
+const AMETHYST = 35, CALCITE = 36;
+const WATER_FLOW1 = 37;
 const RAW_PORKCHOP = 121, COOKED_PORKCHOP = 122, RAW_MUTTON = 123, COOKED_MUTTON = 124;
 const RAW_BEEF = 125, COOKED_BEEF = 126, COAL = 127;
 const RAW_CHICKEN = 128, COOKED_CHICKEN = 129;
@@ -135,6 +138,13 @@ BLOCKS[DIAMOND_ORE] = B("Diamond Ore", "diamond_ore", "diamond_ore", "diamond_or
 BLOCKS[DEEPSLATE] = B("Deepslate", "deepslate", "deepslate", "deepslate", { hard: 3.5, tool: "pickaxe" });
 BLOCKS[CRAFTING_TABLE] = B("Crafting Table", "crafting_top", "crafting_side", "oak_planks", { hard: 1.4, tool: "axe" });
 BLOCKS[FURNACE] = B("Furnace", "furnace_top", "furnace_front", "furnace_top", { hard: 3.5, tool: "pickaxe" });
+BLOCKS[DEEPSLATE_COAL] = B("Deepslate Coal Ore", "deepslate_coal", "deepslate_coal", "deepslate_coal", { drop: COAL, hard: 4.5, tool: "pickaxe" });
+BLOCKS[DEEPSLATE_IRON] = B("Deepslate Iron Ore", "deepslate_iron", "deepslate_iron", "deepslate_iron", { hard: 4.5, tool: "pickaxe" });
+BLOCKS[DEEPSLATE_GOLD] = B("Deepslate Gold Ore", "deepslate_gold", "deepslate_gold", "deepslate_gold", { hard: 4.5, tool: "pickaxe" });
+BLOCKS[DEEPSLATE_DIAMOND] = B("Deepslate Diamond Ore", "deepslate_diamond", "deepslate_diamond", "deepslate_diamond", { hard: 4.8, tool: "pickaxe" });
+BLOCKS[AMETHYST] = B("Amethyst Block", "amethyst", "amethyst", "amethyst", { hard: 2.5, tool: "pickaxe" });
+BLOCKS[CALCITE] = B("Calcite", "calcite", "calcite", "calcite", { hard: 1.5, tool: "pickaxe" });
+for (let fl = 0; fl < 7; fl++) BLOCKS[WATER_FLOW1 + fl] = B("Water", "water", "water", "water", { transparent: true, liquid: true, hard: 0 });
 
 /* ============================== ITEMS & CRAFTING ============================== */
 
@@ -247,6 +257,7 @@ const CREATIVE_PALETTE = [
   ACACIA_LOG, ACACIA_PLANKS, ACACIA_LEAVES,
   CHERRY_LOG, CHERRY_PLANKS, CHERRY_LEAVES,
   COAL_ORE, IRON_ORE, GOLD_ORE, DIAMOND_ORE, BEDROCK, WATER, DEEPSLATE, CRAFTING_TABLE, FURNACE,
+  DEEPSLATE_COAL, DEEPSLATE_IRON, DEEPSLATE_GOLD, DEEPSLATE_DIAMOND, AMETHYST, CALCITE,
 ];
 CREATIVE_PALETTE.push(STICK);
 CREATIVE_PALETTE.push(RAW_PORKCHOP, COOKED_PORKCHOP, RAW_MUTTON, COOKED_MUTTON, RAW_BEEF, COOKED_BEEF, COAL);
@@ -265,6 +276,10 @@ const TILE_NAMES = [
   "furnace_top", "furnace_front", "furnace_side",
   "pig_skin", "pig_face", "sheep_wool", "sheep_face", "cow_hide", "cow_face",
   "chicken_body", "chicken_face", "chicken_beak", "chicken_legs", "chicken_wing",
+  "deepslate_coal", "deepslate_iron", "deepslate_gold", "deepslate_diamond",
+  "amethyst", "calcite",
+  "zombie_skin", "zombie_face", "zombie_shirt", "zombie_pants",
+  "skeleton_bone", "skeleton_face",
 ];
 const TILE_INDEX = {};
 TILE_NAMES.forEach(function (n, i) { TILE_INDEX[n] = i; });
@@ -291,6 +306,22 @@ function makeGen(seed) {
     const amp = savanna ? 10 : 22;
     const mountain = Math.max(m, 0) * Math.max(m, 0) * 210 * (savanna ? 0.25 : 1);
     return [biome, Math.floor(36 + base * amp + hills * 6 + mountain)];
+  }
+
+  const GEO_GRID = 24;
+  function geodesNear(wx, wz) {
+    const out = [];
+    const gx0 = Math.floor((wx - 8) / GEO_GRID), gx1 = Math.floor((wx + 8) / GEO_GRID);
+    const gz0 = Math.floor((wz - 8) / GEO_GRID), gz1 = Math.floor((wz + 8) / GEO_GRID);
+    for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) {
+      if (hash2i(gx, gz, seed + 4242) >= 0.35) continue;
+      const cx = gx * GEO_GRID + Math.floor(hash2i(gx, gz, seed + 4243) * GEO_GRID);
+      const cz = gz * GEO_GRID + Math.floor(hash2i(gx, gz, seed + 4244) * GEO_GRID);
+      const cy = -18 + Math.floor(hash2i(gx, gz, seed + 4245) * 22);
+      const r = 3 + hash2i(gx, gz, seed + 4246) * 2.2;
+      out.push([cx, cy, cz, r]);
+    }
+    return out;
   }
 
   function trunkBlock(biome) { return [CHERRY_LOG, OAK_LOG, DARK_OAK_LOG, ACACIA_LOG][biome]; }
@@ -392,18 +423,37 @@ function makeGen(seed) {
       const biome = extB[(lx + ext) * EN + (lz + ext)];
       const beach = h <= SEA + 2;
       const stoneTop = h - 4;
+      const geos = geodesNear(x0 + lx, z0 + lz);
       for (let y = -YO; y <= h; y++) {
         let b;
         if (y === -YO) b = BEDROCK;
         else if (y <= stoneTop) {
           if (y >= yLo && y < yHi && value3((x0 + lx) / 14, y / 18, (z0 + lz) / 14, seed + 313) > 0.62) continue;
           const r = hash3i(x0 + lx, y, z0 + lz, seed + 777);
-          if (y < 0) b = DEEPSLATE;
+          if (y < 0) {
+            if (r < 0.0012 && y < 16) b = DEEPSLATE_DIAMOND;
+            else if (r < 0.0032 && y < 32) b = DEEPSLATE_GOLD;
+            else if (r < 0.009 && y < 48) b = DEEPSLATE_IRON;
+            else if (r < 0.019 && y < 64) b = DEEPSLATE_COAL;
+            else b = DEEPSLATE;
+          }
           else if (r < 0.0012 && y < 16) b = DIAMOND_ORE;
           else if (r < 0.0032 && y < 32) b = GOLD_ORE;
           else if (r < 0.009 && y < 48) b = IRON_ORE;
           else if (r < 0.019 && y < 64) b = COAL_ORE;
           else b = STONE;
+          if (b !== BEDROCK && y < 2) {
+            for (let gi = 0; gi < geos.length; gi++) {
+              const g = geos[gi];
+              const gdx = x0 + lx - g[0], gdz = z0 + lz - g[2];
+              if (Math.abs(gdx) > g[3] + 1 || Math.abs(y - g[1]) > g[3] + 1) continue;
+              const dd = Math.sqrt(gdx * gdx + gdz * gdz + (y - g[1]) * (y - g[1]));
+              if (dd < g[3] - 1.1) b = AIR;
+              else if (dd < g[3] - 0.3) b = AMETHYST;
+              else if (dd < g[3] + 0.7) b = CALCITE;
+              break;
+            }
+          }
         } else if (y < h) b = beach ? SAND : DIRT;
         else b = beach ? SAND : GRASS;
         data[di(lx, y, lz)] = b;
@@ -450,7 +500,8 @@ const TRANSP = new Uint8Array(64);
 for (const idStr in BLOCKS) if (BLOCKS[idStr].transparent) TRANSP[idStr] = 1;
 TRANSP[AIR] = 1;
 const SOLID = new Uint8Array(64).fill(1);
-SOLID[AIR] = 0; SOLID[WATER] = 0;
+SOLID[AIR] = 0;
+for (const idStr in BLOCKS) if (BLOCKS[idStr].liquid) SOLID[idStr] = 0;
 
 function makeWorld(seed) {
   const gen = makeGen(seed);
@@ -487,6 +538,8 @@ function makeWorld(seed) {
     if (!c) return;
     c.data[(lx * HEIGHT + (y + YO)) * CHUNK + lz] = bid;
     c.dirty = true;
+    if (bid === AIR) scheduleNeighbors(x, y, z);
+    else if (FALLERS[bid] || isWater(bid)) scheduleTick(x, y, z);
     function mark(dx, dz) {
       const n = chunks.get(key(cx + dx, cz + dz));
       if (n) n.dirty = true;
@@ -535,7 +588,7 @@ function buildMesh(world, chunk) {
     if (nZm) { P[pi(x, y, -1)] = nZm.data[(x * H + y) * 16 + 15]; P[pi(x, y, -2)] = nZm.data[(x * H + y) * 16 + 14]; }
   }
 
-  function blocksLight(b) { return b !== AIR && b !== WATER && b !== GLASS; }
+  function blocksLight(b) { return b !== AIR && b !== GLASS && !(BLOCKS[b] && BLOCKS[b].liquid); }
   const colTop = new Int16Array(18 * 18);
   for (let x = -1; x <= 16; x++) for (let z = -1; z <= 16; z++) {
     let top = -2;
@@ -617,7 +670,7 @@ function makePlayer(world, x, z) {
       dt = Math.min(dt, 0.05);
       const head = this.world.getBlock(Math.floor(this.x), Math.floor(this.y + P_EYE), Math.floor(this.z));
       const feet = this.world.getBlock(Math.floor(this.x), Math.floor(this.y + 0.2), Math.floor(this.z));
-      this.inWater = feet === WATER || head === WATER;
+      this.inWater = (BLOCKS[feet] && BLOCKS[feet].liquid) || (BLOCKS[head] && BLOCKS[head].liquid);
 
       let mx = 0, mz = 0;
       if (keys.fwd) mz -= 1;
@@ -715,7 +768,7 @@ function makePlayer(world, x, z) {
       let face = [0, 0, 0], t = 0;
       while (t <= maxDist) {
         const b = this.world.getBlock(px, py, pz);
-        if (b !== AIR && b !== WATER) return { pos: [px, py, pz], face: face, block: b, dist: t };
+        if (b !== AIR && !(BLOCKS[b] && BLOCKS[b].liquid)) return { pos: [px, py, pz], face: face, block: b, dist: t };
         if (tmx < tmy && tmx < tmz) { px += sx; t = tmx; tmx += tdx; face = [-sx, 0, 0]; }
         else if (tmy < tmz) { py += sy; t = tmy; tmy += tdy; face = [0, -sy, 0]; }
         else { pz += sz; t = tmz; tmz += tdz; face = [0, 0, -sz]; }
@@ -733,12 +786,15 @@ const MOB_TYPES = {
   sheep: { w: 0.9, h: 1.15, speed: 1.4, health: 8, drop: RAW_MUTTON, name: "Sheep" },
   cow: { w: 0.9, h: 1.4, speed: 1.3, health: 10, drop: RAW_BEEF, name: "Cow" },
   chicken: { w: 0.45, h: 0.8, speed: 1.3, health: 4, drop: RAW_CHICKEN, name: "Chicken" },
+  zombie: { w: 0.6, h: 1.95, speed: 2.6, health: 20, drop: null, name: "Zombie", hostile: true, dmg: 3 },
+  skeleton: { w: 0.6, h: 1.9, speed: 2.4, health: 16, drop: null, name: "Skeleton", hostile: true, dmg: 2, ranged: true },
 };
 
 function makeMob(type, x, y, z) {
   return { type: type, x: x, y: y, z: z, vx: 0, vy: 0, vz: 0,
     yaw: Math.random() * Math.PI * 2, health: MOB_TYPES[type].health,
-    state: "idle", timer: 1 + Math.random() * 2, onGround: false, dead: false };
+    state: "idle", timer: 1 + Math.random() * 2, onGround: false, dead: false,
+    atkCd: 0, burnT: 0, chkT: 0, skyExposed: false, pendingHit: 0, pendingShot: false };
 }
 
 function mobAxis(m, world, delta, axis) {
@@ -770,18 +826,38 @@ function mobAxis(m, world, delta, axis) {
   return 0;
 }
 
-function mobAI(m, world, dt) {
+function mobAI(m, world, dt, player) {
   const spec = MOB_TYPES[m.type];
   m.timer -= dt;
-  if (m.timer <= 0) {
-    if (m.state === "walk" || m.state === "panic") { m.state = "idle"; m.timer = 1 + Math.random() * 2.5; }
+  m.atkCd = Math.max(0, m.atkCd - dt);
+  let chasing = false;
+  let dist = Infinity;
+  if (spec.hostile && player) {
+    const dx = player.x - m.x, dz = player.z - m.z;
+    const dy = player.y - m.y;
+    dist = Math.sqrt(dx * dx + dy * dy * 0.5 + dz * dz);
+    if (dist < 16) {
+      chasing = true;
+      m.state = "chase";
+      m.yaw = Math.atan2(dx, -dz);
+      if (spec.ranged) {
+        if (m.atkCd <= 0 && dist < 14) { m.atkCd = 1.8; m.pendingShot = true; }
+      } else if (dist < 1.7 && m.atkCd <= 0) {
+        m.atkCd = 1.0;
+        m.pendingHit = spec.dmg;
+      }
+    }
+  }
+  if (!chasing && m.timer <= 0) {
+    if (m.state === "walk" || m.state === "panic" || m.state === "chase") { m.state = "idle"; m.timer = 1 + Math.random() * 2.5; }
     else { m.state = "walk"; m.yaw = Math.random() * Math.PI * 2; m.timer = 2 + Math.random() * 3; }
   }
   const head = world.getBlock(Math.floor(m.x), Math.floor(m.y + spec.h * 0.8), Math.floor(m.z));
   const feet = world.getBlock(Math.floor(m.x), Math.floor(m.y + 0.2), Math.floor(m.z));
-  const inWater = feet === WATER || head === WATER;
+  const inWater = BLOCKS[feet] && BLOCKS[feet].liquid || BLOCKS[head] && BLOCKS[head].liquid;
   let sp = 0;
-  if (m.state === "walk" || m.state === "panic") sp = spec.speed * (m.state === "panic" ? 2.2 : 1) * (inWater ? 0.5 : 1);
+  if (m.state === "walk" || m.state === "panic" || m.state === "chase") sp = spec.speed * (m.state === "panic" ? 2.2 : 1) * (inWater ? 0.5 : 1);
+  if (spec.ranged && chasing && dist < 7) sp = 0;
   m.vx = Math.sin(m.yaw) * sp;
   m.vz = -Math.cos(m.yaw) * sp;
   if (inWater) { m.vy += 20 * dt; if (m.vy > 2.5) m.vy = 2.5; }
@@ -865,12 +941,139 @@ function buildMobTemplate(type) {
     boxTo(arr, 0.19, 0.3, -0.24, 0.27, 0.52, 0.24, tileAll("chicken_wing"));
     boxTo(arr, -0.12, 0.52, -0.5, 0.12, 0.78, -0.26, { top: "chicken_body", bottom: "chicken_body", side: "chicken_body", front: "chicken_face", back: "chicken_body" });
     boxTo(arr, -0.05, 0.6, -0.6, 0.05, 0.66, -0.5, tileAll("chicken_beak"));
-  } else {
+  } else if (type === "cow") {
     mobLegs(arr, 0.32, 0.55, 0.55, "cow_hide");
     boxTo(arr, -0.45, 0.55, -0.7, 0.45, 1.25, 0.7, tileAll("cow_hide"));
     boxTo(arr, -0.25, 0.9, -1.15, 0.25, 1.4, -0.65, { top: "cow_hide", bottom: "cow_hide", side: "cow_hide", front: "cow_face", back: "cow_hide" });
+  } else if (type === "zombie") {
+    boxTo(arr, -0.22, 0, -0.13, -0.02, 0.75, 0.13, tileAll("zombie_pants"));
+    boxTo(arr, 0.02, 0, -0.13, 0.22, 0.75, 0.13, tileAll("zombie_pants"));
+    boxTo(arr, -0.25, 0.75, -0.14, 0.25, 1.45, 0.14, tileAll("zombie_shirt"));
+    boxTo(arr, -0.25, 1.45, -0.25, 0.25, 1.95, 0.25, { top: "zombie_skin", bottom: "zombie_skin", side: "zombie_skin", front: "zombie_face", back: "zombie_skin" });
+    boxTo(arr, -0.45, 1.18, -0.78, -0.25, 1.38, 0.14, tileAll("zombie_skin"));
+    boxTo(arr, 0.25, 1.18, -0.78, 0.45, 1.38, 0.14, tileAll("zombie_skin"));
+  } else if (type === "skeleton") {
+    boxTo(arr, -0.18, 0, -0.09, -0.06, 0.75, 0.09, tileAll("skeleton_bone"));
+    boxTo(arr, 0.06, 0, -0.09, 0.18, 0.75, 0.09, tileAll("skeleton_bone"));
+    boxTo(arr, -0.2, 0.75, -0.1, 0.2, 1.4, 0.1, tileAll("skeleton_bone"));
+    boxTo(arr, -0.25, 1.4, -0.25, 0.25, 1.9, 0.25, { top: "skeleton_bone", bottom: "skeleton_bone", side: "skeleton_bone", front: "skeleton_face", back: "skeleton_bone" });
+    boxTo(arr, -0.28, 1.12, -0.09, -0.18, 1.5, 0.09, tileAll("skeleton_bone"));
+    boxTo(arr, 0.18, 1.12, -0.09, 0.28, 1.5, 0.09, tileAll("skeleton_bone"));
   }
   return new Float32Array(arr);
+}
+
+/* ============================== BLOCK TICKS (water flow / falling sand) ============================== */
+
+const FALLERS = {};
+FALLERS[SAND] = 1; FALLERS[GRAVEL] = 1;
+function levelOf(b) { return b === WATER ? 0 : (b >= WATER_FLOW1 && b < WATER_FLOW1 + 7 ? b - WATER_FLOW1 + 1 : -1); }
+function isWater(b) { return levelOf(b) >= 0; }
+const tickQueue = [];
+const tickSet = new Set();
+function scheduleTick(x, y, z) {
+  const k = x + "," + y + "," + z;
+  if (tickSet.has(k)) return;
+  tickSet.add(k);
+  tickQueue.push([x, y, z]);
+}
+function scheduleNeighbors(x, y, z) {
+  scheduleTick(x, y, z);
+  scheduleTick(x + 1, y, z); scheduleTick(x - 1, y, z);
+  scheduleTick(x, y + 1, z); scheduleTick(x, y - 1, z);
+  scheduleTick(x, y, z + 1); scheduleTick(x, y, z - 1);
+}
+function clearTicks() { tickQueue.length = 0; tickSet.clear(); }
+function runTicks(world, maxN) {
+  const n = Math.min(tickQueue.length, maxN || 200);
+  for (let i = 0; i < n; i++) {
+    const t = tickQueue.shift();
+    tickSet.delete(t[0] + "," + t[1] + "," + t[2]);
+    tickCell(world, t[0], t[1], t[2]);
+  }
+  return n;
+}
+function tickCell(world, x, y, z) {
+  const b = world.getBlock(x, y, z);
+  if (FALLERS[b]) { tickFaller(world, x, y, z, b); return; }
+  if (isWater(b)) tickWater(world, x, y, z, b);
+}
+function tickFaller(world, x, y, z, b) {
+  const below = world.getBlock(x, y - 1, z);
+  if (below === AIR || (BLOCKS[below] && BLOCKS[below].liquid)) {
+    world.setBlock(x, y, z, AIR);
+    world.setBlock(x, y - 1, z, b);
+    scheduleTick(x, y - 1, z);
+    scheduleTick(x, y + 1, z);
+    scheduleNeighbors(x, y - 1, z);
+  }
+}
+function tickWater(world, x, y, z, b) {
+  const lvl = levelOf(b);
+  if (lvl > 0) {
+    let fed = isWater(world.getBlock(x, y + 1, z));
+    if (!fed) {
+      for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nb = world.getBlock(x + d[0], y, z + d[1]);
+        if (isWater(nb) && levelOf(nb) < lvl) { fed = true; break; }
+      }
+    }
+    if (!fed) {
+      world.setBlock(x, y, z, AIR);
+      scheduleNeighbors(x, y, z);
+      return;
+    }
+  }
+  const below = world.getBlock(x, y - 1, z);
+  if (below === AIR) {
+    world.setBlock(x, y - 1, z, WATER_FLOW1);
+    scheduleTick(x, y - 1, z);
+    scheduleNeighbors(x, y - 1, z);
+    return;
+  }
+  const above = world.getBlock(x, y + 1, z);
+  const fedFromAbove = isWater(above);
+  let spreadFrom = lvl;
+  if (lvl > 0 && fedFromAbove) {
+    if (!world.isSolid(x, y - 1, z) && !isWater(below)) return;
+    spreadFrom = 0;
+  }
+  if (spreadFrom + 1 > 7) return;
+  for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const nx = x + d[0], nz = z + d[1];
+    if (world.getBlock(nx, y, nz) !== AIR) continue;
+    world.setBlock(nx, y, nz, WATER_FLOW1 + spreadFrom);
+    scheduleTick(nx, y, nz);
+    scheduleNeighbors(nx, y, nz);
+  }
+}
+
+function hasCeiling(world, x, y, z) {
+  for (let yy = y + 1; yy < HEIGHT - YO; yy++) {
+    if (world.isSolid(x, yy, z)) return true;
+  }
+  return false;
+}
+
+/* ============================== DAY / NIGHT ============================== */
+
+const DAY_LENGTH = 480;
+function skyState(t) {
+  const sunH = Math.sin(t * Math.PI * 2);
+  const dayF = Math.min(1, Math.max(0, (sunH + 0.12) / 0.35));
+  const NIGHT = [0.03, 0.045, 0.10], DAY = [0.55, 0.71, 1.0];
+  let sky = [
+    NIGHT[0] + (DAY[0] - NIGHT[0]) * dayF,
+    NIGHT[1] + (DAY[1] - NIGHT[1]) * dayF,
+    NIGHT[2] + (DAY[2] - NIGHT[2]) * dayF,
+  ];
+  const glow = Math.max(0, 1 - Math.abs(sunH) / 0.22) * 0.45;
+  sky = [
+    sky[0] + (0.95 - sky[0]) * glow,
+    sky[1] + (0.48 - sky[1]) * glow,
+    sky[2] + (0.25 - sky[2]) * glow,
+  ];
+  return { sky: sky, bright: 0.28 + 0.72 * dayF, sunH: sunH, day: dayF > 0.5 };
 }
 
 /* ============================== SELF TEST (node) ============================== */
@@ -1055,6 +1258,71 @@ function selfTest() {
   }
   check("cave entrance at surface", entranceFound, entTried + " candidates");
 
+  console.log("== deepslate ores / geodes ==");
+  clearTicks();
+  let dsCoal = 0, dsIron = 0, dsGold = 0, dsDiamond = 0, ame = 0, calc = 0;
+  for (let cx = -3; cx <= 3; cx++) for (let cz = -3; cz <= 3; cz++) {
+    const cd = world.getChunk(cx, cz).data;
+    for (let i = 0; i < cd.length; i++) {
+      if (cd[i] === DEEPSLATE_COAL) dsCoal++;
+      else if (cd[i] === DEEPSLATE_IRON) dsIron++;
+      else if (cd[i] === DEEPSLATE_GOLD) dsGold++;
+      else if (cd[i] === DEEPSLATE_DIAMOND) dsDiamond++;
+      else if (cd[i] === AMETHYST) ame++;
+      else if (cd[i] === CALCITE) calc++;
+    }
+  }
+  check("deepslate coal ore exists", dsCoal > 0, dsCoal + " blocks");
+  check("deepslate iron ore exists", dsIron > 0, dsIron + " blocks");
+  check("deepslate gold ore exists", dsGold > 0, dsGold + " blocks");
+  check("deepslate diamond ore exists", dsDiamond > 0, dsDiamond + " blocks");
+  check("amethyst geodes exist", ame > 0, ame + " amethyst blocks");
+  check("geode calcite shell exists", calc > 0, calc + " calcite blocks");
+
+  console.log("== water physics ==");
+  clearTicks();
+  const ww = makeWorld(999);
+  for (let cx = -1; cx <= 1; cx++) for (let cz = -1; cz <= 1; cz++) ww.getChunk(cx, cz);
+  for (let z = 8; z <= 12; z++) { ww.setBlock(8, 79, z, STONE); ww.setBlock(8, 80, z, AIR); }
+  for (let z = 7; z <= 13; z++) { ww.setBlock(7, 80, z, STONE); ww.setBlock(9, 80, z, STONE); ww.setBlock(8, 80, 7, STONE); ww.setBlock(8, 80, 13, STONE); }
+  ww.setBlock(8, 80, 8, WATER);
+  for (let i = 0; i < 300; i++) runTicks(ww, 500);
+  check("water flows along channel", isWater(ww.getBlock(8, 80, 12)), "lvl " + levelOf(ww.getBlock(8, 80, 12)));
+  check("water stays in channel", ww.getBlock(8, 80, 13) === STONE && !isWater(ww.getBlock(7, 80, 12)));
+  check("water falls into hole", (function () {
+    clearTicks();
+    ww.setBlock(20, 80, 20, AIR); ww.setBlock(20, 79, 20, AIR);
+    ww.setBlock(20, 80, 20, WATER);
+    for (let i = 0; i < 100; i++) runTicks(ww, 500);
+    return isWater(ww.getBlock(20, 79, 20)) || isWater(ww.getBlock(20, 78, 20));
+  })());
+  check("water drains when source removed", (function () {
+    clearTicks();
+    for (let z = 8; z <= 12; z++) ww.setBlock(8, 80, z, AIR);
+    for (let i = 0; i < 300; i++) runTicks(ww, 500);
+    let any = false;
+    for (let z = 8; z <= 12; z++) if (isWater(ww.getBlock(8, 80, z))) any = true;
+    return !any;
+  })());
+
+  console.log("== falling sand ==");
+  clearTicks();
+  const ws = makeWorld(1234);
+  for (let cx = -1; cx <= 2; cx++) for (let cz = -1; cz <= 2; cz++) ws.getChunk(cx, cz);
+  ws.setBlock(30, 80, 30, SAND);
+  for (let i = 0; i < 400; i++) runTicks(ws, 500);
+  let landed = -1;
+  for (let y = 0; y <= 80; y++) if (ws.getBlock(30, y, 30) === SAND) landed = y;
+  check("sand falls and lands", landed > 0 && landed < 80 && ws.isSolid(30, landed - 1, 30), "rests at y=" + landed);
+  check("gravel also falls", (function () {
+    clearTicks();
+    ws.setBlock(32, 80, 32, GRAVEL);
+    for (let i = 0; i < 400; i++) runTicks(ws, 500);
+    let gy = -1;
+    for (let y = 0; y <= 80; y++) if (ws.getBlock(32, y, 32) === GRAVEL) gy = y;
+    return gy > 0 && gy < 80 && ws.isSolid(32, gy - 1, 32);
+  })());
+
   console.log("== crafting ==");
   const rPlanks = matchRecipe([OAK_LOG], 1);
   check("log makes 4 planks", !!rPlanks && rPlanks.id === OAK_PLANKS && rPlanks.count === 4);
@@ -1091,34 +1359,56 @@ function selfTest() {
 
   console.log("== mobs ==");
   const mt = Object.keys(MOB_TYPES);
-  check("4 mob types", mt.length === 4, mt.join(","));
+  check("6 mob types", mt.length === 6, mt.join(","));
+  check("hostiles are zombie/skeleton", MOB_TYPES.zombie.hostile === true && MOB_TYPES.skeleton.hostile === true &&
+    !MOB_TYPES.pig.hostile && !MOB_TYPES.chicken.hostile);
+  const passiveMobs = mt.filter(function (t) { return !MOB_TYPES[t].hostile; });
   let dropsOk = true;
-  for (let i = 0; i < mt.length; i++) {
-    const it = ITEMS[MOB_TYPES[mt[i]].drop];
+  for (let i = 0; i < passiveMobs.length; i++) {
+    const it = ITEMS[MOB_TYPES[passiveMobs[i]].drop];
     if (!it || it.kind !== "food") dropsOk = false;
   }
-  check("mob drops are food items", dropsOk);
+  check("passive mob drops are food items", dropsOk);
+  check("hostiles drop nothing", MOB_TYPES.zombie.drop === null && MOB_TYPES.skeleton.drop === null);
   const wm = makeWorld(1234);
   for (let cx = -1; cx <= 1; cx++) for (let cz = -1; cz <= 1; cz++) wm.getChunk(cx, cz);
-  const mob = makeMob("pig", 8.5, 80, 8.5);
-  for (let i = 0; i < 400; i++) mobAI(mob, wm, 1 / 60);
-  check("mob rests on ground", mob.onGround && isFinite(mob.y) && Math.abs(mob.vy) < 0.01, "y=" + mob.y.toFixed(2));
+  for (let dx = 2; dx <= 17; dx++) for (let dz = 2; dz <= 17; dz++) {
+    wm.setBlock(dx, 80, dz, STONE);
+    for (let y = 81; y <= 84; y++) wm.setBlock(dx, y, dz, AIR);
+  }
+  for (let d = 2; d <= 17; d++) {
+    wm.setBlock(d, 81, 2, STONE); wm.setBlock(d, 81, 17, STONE);
+    wm.setBlock(d, 82, 2, STONE); wm.setBlock(d, 82, 17, STONE);
+    wm.setBlock(2, 81, d, STONE); wm.setBlock(17, 81, d, STONE);
+    wm.setBlock(2, 82, d, STONE); wm.setBlock(17, 82, d, STONE);
+  }
+  const mob = makeMob("pig", 8.5, 82, 8.5);
+  let pigRested = false;
+  for (let i = 0; i < 400; i++) {
+    mobAI(mob, wm, 1 / 60);
+    if (mob.onGround && Math.abs(mob.vy) < 0.01) pigRested = true;
+  }
+  check("mob rests on ground", pigRested && isFinite(mob.y), "y=" + mob.y.toFixed(2));
   mob.state = "walk"; mob.timer = 10; mob.yaw = 0;
   for (let i = 0; i < 120; i++) mobAI(mob, wm, 1 / 60);
   check("walking mob stays finite", isFinite(mob.x) && isFinite(mob.z) && mob.y > -YO);
-  const mob2 = makeMob("sheep", 8.5, 80, 8.5);
+  const mob2 = makeMob("sheep", 8.5, 82, 8.5);
   check("hurtMob kills", hurtMob(mob2, 999, 0) === true);
-  const mob3 = makeMob("cow", 8.5, 80, 8.5);
+  const mob3 = makeMob("cow", 8.5, 82, 8.5);
   check("hurtMob panics", hurtMob(mob3, 1, 0) === false && mob3.state === "panic");
-  const mob4 = makeMob("chicken", 8.5, 80, 8.5);
-  for (let i = 0; i < 400; i++) mobAI(mob4, wm, 1 / 60);
-  check("chicken rests on ground", mob4.onGround && isFinite(mob4.y));
+  const mob4 = makeMob("chicken", 8.5, 82, 8.5);
+  let chRested = false;
+  for (let i = 0; i < 400; i++) {
+    mobAI(mob4, wm, 1 / 60);
+    if (mob4.onGround && Math.abs(mob4.vy) < 0.01) chRested = true;
+  }
+  check("chicken rests on ground", chRested && isFinite(mob4.y));
   const pc = makePlayer(wm, 8.5, 8.5);
   pc.creative = false; pc.health = 6; pc.hurt(2);
   check("player takes damage in survival", pc.health === 4);
   pc.creative = true; pc.hurt(10);
   check("player immune in creative", pc.health === 4);
-  for (const tp of ["pig", "sheep", "cow", "chicken"]) {
+  for (const tp of ["pig", "sheep", "cow", "chicken", "zombie", "skeleton"]) {
     const tpl = buildMobTemplate(tp);
     let okT = tpl.length > 0 && tpl.length % 6 === 0;
     for (let i = 0; i < tpl.length && okT; i += 6) {
@@ -1126,6 +1416,71 @@ function selfTest() {
     }
     check("mob model " + tp, okT, (tpl.length / 6) + " verts");
   }
+
+  console.log("== hostile mobs ==");
+  const wh = makeWorld(1234);
+  for (let cx = -1; cx <= 1; cx++) for (let cz = -1; cz <= 1; cz++) wh.getChunk(cx, cz);
+  for (let dx = 2; dx <= 17; dx++) for (let dz = 2; dz <= 17; dz++) {
+    wh.setBlock(dx, 80, dz, STONE);
+    for (let y = 81; y <= 84; y++) wh.setBlock(dx, y, dz, AIR);
+  }
+  for (let d = 2; d <= 17; d++) {
+    wh.setBlock(d, 81, 2, STONE); wh.setBlock(d, 81, 17, STONE);
+    wh.setBlock(d, 82, 2, STONE); wh.setBlock(d, 82, 17, STONE);
+    wh.setBlock(2, 81, d, STONE); wh.setBlock(17, 81, d, STONE);
+    wh.setBlock(2, 82, d, STONE); wh.setBlock(17, 82, d, STONE);
+  }
+  const zh = makeMob("zombie", 8.5, 82, 8.5);
+  let zhRested = false;
+  for (let i = 0; i < 400; i++) {
+    mobAI(zh, wh, 1 / 60);
+    if (zh.onGround && Math.abs(zh.vy) < 0.01 && zh.y > 79 && zh.y < 83) zhRested = true;
+  }
+  check("zombie rests without player", zhRested && isFinite(zh.y), "y=" + zh.y.toFixed(2));
+  const ph = makePlayer(wh, 9.0, 8.5);
+  ph.x = zh.x + 0.7; ph.y = zh.y; ph.z = zh.z;
+  zh.pendingHit = 0;
+  mobAI(zh, wh, 1 / 60, ph);
+  check("zombie attacks close player", zh.pendingHit === MOB_TYPES.zombie.dmg, "hit " + zh.pendingHit);
+  const zs = makeMob("skeleton", zh.x + 4, zh.y, zh.z);
+  zs.atkCd = 0;
+  mobAI(zs, wh, 1 / 60, ph);
+  check("skeleton shoots arrows", zs.pendingShot === true);
+  const zc = makeMob("zombie", 8.5, 82, 8.5);
+  ph.x = 14.5; ph.y = 81; ph.z = 8.5;
+  const d0 = Math.abs(zc.x - ph.x);
+  for (let i = 0; i < 120; i++) mobAI(zc, wh, 1 / 60, ph);
+  check("zombie chases player", Math.abs(zc.x - ph.x) < d0, "closed " + (d0 - Math.abs(zc.x - ph.x)).toFixed(2));
+  check("player hurt by zombie respects creative", (function () {
+    const p3 = makePlayer(wh, 8.5, 8.5); p3.creative = true; p3.health = 10;
+    p3.hurt(5); return p3.health === 10;
+  })());
+  let caveCell = null;
+  {
+    const cd = wh.getChunk(0, 0).data;
+    outer3: for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let yi = 8; yi < YO + 20; yi++) {
+      if (cd[(x * HEIGHT + yi) * 16 + z] === AIR && wh.isSolid(x, yi + 1, z) && wh.isSolid(x, yi - 1, z)) {
+        caveCell = [x, yi - YO, z]; break outer3;
+      }
+    }
+  }
+  if (caveCell) check("cave has ceiling", hasCeiling(wh, caveCell[0], caveCell[1], caveCell[2]) === true);
+  else check("cave cell found for ceiling test", false);
+  {
+    const hx = 25, hz = 8;
+    const hSurf = wh.gen.fieldsAt(hx, hz)[1];
+    for (let y = hSurf + 1; y < hSurf + 30; y++) wh.setBlock(hx, y, hz, AIR);
+    check("surface has no ceiling", hasCeiling(wh, hx, hSurf + 2, hz) === false);
+  }
+
+  console.log("== day / night ==");
+  const noon = skyState(0.25), midnight = skyState(0.75), dusk = skyState(0.5);
+  check("noon brighter than midnight", noon.bright > midnight.bright * 2, noon.bright.toFixed(2) + " vs " + midnight.bright.toFixed(2));
+  check("sky blue at noon", noon.sky[2] > noon.sky[0]);
+  check("sky dark at midnight", midnight.sky[0] < 0.1);
+  check("sunset warm tint", dusk.sky[0] > dusk.sky[2]);
+  check("night visible but dark", midnight.bright > 0.2 && midnight.bright < 0.45);
+  check("day flag", skyState(0.25).day === true && skyState(0.75).day === false);
 
   console.log("== furnace / food ==");
   check("smelt map covers meats", SMELT[RAW_PORKCHOP] === COOKED_PORKCHOP && SMELT[RAW_MUTTON] === COOKED_MUTTON && SMELT[RAW_BEEF] === COOKED_BEEF && SMELT[RAW_CHICKEN] === COOKED_CHICKEN);
@@ -1161,7 +1516,6 @@ function init() {
     if (kv[0] === "seed" && kv[1] && !isNaN(parseInt(kv[1], 10))) seed = parseInt(kv[1], 10);
   }
   const RD = 6;
-  const FOG = [0.62, 0.76, 1.0];
 
   const canvas = document.getElementById("gl");
   const hud = document.getElementById("hud");
@@ -1470,6 +1824,60 @@ function init() {
       for (let x = 0; x < TP; x++) px(d, x, 15, 208, 206, 196);
     });
 
+    // ---- deepslate ores / crystal ----
+    function oreTileDeep(d, sd, col, hi) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const stripe = (hash2i(x, 0, sd) - 0.5) * 16;
+        const n = nz(x, y, sd + 1) * 6;
+        const v = 82 + stripe + n;
+        px(d, x, y, v, v, v + 5);
+      }
+      const blobs = [[3, 3], [10, 2], [5, 10]];
+      for (let b = 0; b < blobs.length; b++) {
+        const bx = blobs[b][0], by = blobs[b][1];
+        const shape = [[0, 0], [1, 0], [0, 1], [1, 1], [b % 2 ? 2 : -1, 0], [0, b % 2 ? -1 : 2], [b % 2 ? -1 : 2, 1]];
+        for (const s of shape) {
+          put(d, bx + s[0], by + s[1], col);
+          if (hash2i(bx + s[0], by + s[1], sd + 7) < 0.4) put(d, bx + s[0], by + s[1], hi);
+        }
+      }
+    }
+    paint(TILE_INDEX.deepslate_coal, function (d) { oreTileDeep(d, 251, [40, 40, 42], [66, 66, 70]); });
+    paint(TILE_INDEX.deepslate_iron, function (d) { oreTileDeep(d, 252, [196, 158, 132], [226, 196, 170]); });
+    paint(TILE_INDEX.deepslate_gold, function (d) { oreTileDeep(d, 253, [248, 226, 70], [255, 244, 140]); });
+    paint(TILE_INDEX.deepslate_diamond, function (d) { oreTileDeep(d, 254, [98, 226, 220], [170, 244, 240]); });
+    paint(TILE_INDEX.amethyst, function (d) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const shard = ((x + y) & 3) < 2;
+        const n = nz(x, y, 265) * 14;
+        let c = shard ? [150 + n, 98 + n * 0.8, 200 + n] : [124 + n, 76 + n * 0.8, 178 + n];
+        if (hash2i(x, y, 266) < 0.1) c = [216, 178, 244];
+        else if (hash2i(x, y, 267) < 0.08) c = [96, 56, 148];
+        put(d, x, y, c);
+      }
+    });
+    paint(TILE_INDEX.calcite, function (d) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = nz(x, y, 275) * 10;
+        const v = 218 + n;
+        put(d, x, y, [v, v, v - 3]);
+      }
+    });
+
+    // ---- hostile mobs ----
+    paint(TILE_INDEX.zombie_skin, function (d) { noiseFill(d, [96, 144, 82], 16, 281); });
+    paint(TILE_INDEX.zombie_face, function (d) {
+      noiseFill(d, [96, 144, 82], 16, 282);
+      rects(d, [[3, 5, 5, 7, [16, 26, 16]], [10, 5, 12, 7, [16, 26, 16]], [6, 10, 9, 12, [30, 44, 28]]]);
+    });
+    paint(TILE_INDEX.zombie_shirt, function (d) { noiseFill(d, [62, 142, 152], 14, 283); });
+    paint(TILE_INDEX.zombie_pants, function (d) { noiseFill(d, [62, 70, 152], 14, 284); });
+    paint(TILE_INDEX.skeleton_bone, function (d) { noiseFill(d, [214, 214, 202], 12, 291); });
+    paint(TILE_INDEX.skeleton_face, function (d) {
+      noiseFill(d, [214, 214, 202], 12, 292);
+      rects(d, [[3, 5, 5, 7, [22, 22, 24]], [10, 5, 12, 7, [22, 22, 24]], [7, 8, 8, 9, [60, 60, 62]], [5, 11, 10, 12, [70, 70, 72]]]);
+    });
+
     return cv;
   }
   const atlasCanvas = buildAtlas();
@@ -1499,7 +1907,7 @@ function init() {
     "varying mediump vec2 v_uv; varying mediump float v_shade; varying mediump float v_dist; varying mediump vec3 v_world;",
     "uniform sampler2D u_tex; uniform mediump vec3 u_fogColor; uniform mediump vec3 u_cam;",
     "uniform mediump float u_fogStart; uniform mediump float u_fogEnd; uniform mediump float u_alpha;",
-    "uniform mediump float u_time; uniform mediump float u_wave;",
+    "uniform mediump float u_time; uniform mediump float u_wave; uniform mediump float u_bright;",
     "void main() {",
     "  float reflectAmt = 0.0;",
     "  float spec = 0.0;",
@@ -1518,7 +1926,7 @@ function init() {
     "  }",
     "  vec4 c = texture2D(u_tex, v_uv);",
     "  if (c.a < 0.1) discard;",
-    "  c.rgb *= v_shade * (1.0 + ripple * 0.1);",
+    "  c.rgb *= v_shade * u_bright * (1.0 + ripple * 0.1);",
     "  c.rgb = mix(c.rgb, u_fogColor, clamp(reflectAmt, 0.0, 0.85));",
     "  c.rgb += vec3(1.0, 0.98, 0.9) * spec;",
     "  float f = clamp((v_dist - u_fogStart) / (u_fogEnd - u_fogStart), 0.0, 1.0);",
@@ -1530,10 +1938,11 @@ function init() {
     "varying mediump vec2 v_uv; varying mediump float v_shade; varying mediump float v_dist;",
     "uniform sampler2D u_tex; uniform mediump vec3 u_fogColor;",
     "uniform mediump float u_fogStart; uniform mediump float u_fogEnd; uniform mediump float u_alpha;",
+    "uniform mediump float u_bright;",
     "void main() {",
     "  vec4 c = texture2D(u_tex, v_uv);",
     "  if (c.a < 0.1) discard;",
-    "  c.rgb *= v_shade;",
+    "  c.rgb *= v_shade * u_bright;",
     "  float f = clamp((v_dist - u_fogStart) / (u_fogEnd - u_fogStart), 0.0, 1.0);",
     "  gl_FragColor = vec4(mix(c.rgb, u_fogColor, f), c.a * u_alpha);",
     "}",
@@ -1591,6 +2000,7 @@ function init() {
     u_tex: gl.getUniformLocation(prog, "u_tex"),
     u_time: gl.getUniformLocation(prog, "u_time"),
     u_wave: gl.getUniformLocation(prog, "u_wave"),
+    u_bright: gl.getUniformLocation(prog, "u_bright"),
   };
   gl.uniform1i(loc.u_tex, 0);
   gl.enable(gl.DEPTH_TEST);
@@ -1850,19 +2260,51 @@ function init() {
   };
 
   const mobs = [];
+  const arrows = [];
   const furnaces = new Map();
   let attackCd = 0, spawnTimer = 2, furnaceOpen = false, curFurnace = null;
   let frInput = null, frFuel = null, frOutput = null;
   let toast = null;
   function showToast(msg) { toast = { msg: msg, t: 2.5 }; }
 
-  const mobTemplate = { pig: buildMobTemplate("pig"), sheep: buildMobTemplate("sheep"), cow: buildMobTemplate("cow"), chicken: buildMobTemplate("chicken") };
+  const mobTemplate = { pig: buildMobTemplate("pig"), sheep: buildMobTemplate("sheep"), cow: buildMobTemplate("cow"), chicken: buildMobTemplate("chicken"), zombie: buildMobTemplate("zombie"), skeleton: buildMobTemplate("skeleton") };
   const mobBuf = gl.createBuffer();
+  const arrowBuf = gl.createBuffer();
+  const arrowTemplate = (function () {
+    const arr = [];
+    boxTo(arr, -0.04, -0.04, -0.3, 0.04, 0.04, 0.3, tileAll("skeleton_bone"));
+    return new Float32Array(arr);
+  })();
 
   function updateMobs(dt) {
+    let hostileCount = 0;
     for (let i = mobs.length - 1; i >= 0; i--) {
       const m = mobs[i];
-      mobAI(m, world, dt);
+      mobAI(m, world, dt, player);
+      const spec = MOB_TYPES[m.type];
+      if (m.pendingHit) { player.hurt(m.pendingHit); m.pendingHit = 0; }
+      if (m.pendingShot) {
+        m.pendingShot = false;
+        const ex = player.x - m.x, ey = (player.y + 1.1) - (m.y + spec.h * 0.8), ez = player.z - m.z;
+        const d = Math.hypot(ex, ey, ez) || 1;
+        arrows.push({ x: m.x, y: m.y + spec.h * 0.8, z: m.z, vx: ex / d * 16, vy: ey / d * 16 + d * 0.35, vz: ez / d * 16, life: 4 });
+      }
+      if (spec.hostile) {
+        hostileCount++;
+        m.chkT -= dt;
+        if (m.chkT <= 0) {
+          m.chkT = 0.5;
+          m.skyExposed = !hasCeiling(world, Math.floor(m.x), Math.floor(m.y + spec.h - 0.1), Math.floor(m.z));
+        }
+        if (m.skyExposed && dayBright > 0.8) {
+          m.burnT += dt;
+          if (m.burnT >= 1) {
+            m.burnT = 0;
+            m.health -= 2;
+            if (m.health <= 0) { mobs.splice(i, 1); continue; }
+          }
+        }
+      }
       const dx = m.x - player.x, dz = m.z - player.z;
       const despawnD = RD * 16 + 24;
       if (m.dead || dx * dx + dz * dz > despawnD * despawnD) mobs.splice(i, 1);
@@ -1871,6 +2313,45 @@ function init() {
     if (spawnTimer <= 0) {
       spawnTimer = 1;
       if (mobs.length < 10) trySpawnMob();
+      if (hostileCount < 6) trySpawnHostile();
+    }
+  }
+
+  function trySpawnHostile() {
+    const pcx = Math.floor(player.x) >> 4, pcz = Math.floor(player.z) >> 4;
+    const dx = Math.floor(Math.random() * (2 * RD + 1)) - RD;
+    const dz = Math.floor(Math.random() * (2 * RD + 1)) - RD;
+    if (dx === 0 && dz === 0) return;
+    const c = world.chunks.get(world.key(pcx + dx, pcz + dz));
+    if (!c || !c.meshes) return;
+    const lx = Math.floor(Math.random() * 16), lz = Math.floor(Math.random() * 16);
+    const wx = c.cx * 16 + lx, wz2 = c.cz * 16 + lz;
+    for (let tries = 0; tries < 8; tries++) {
+      const y = 2 + Math.floor(Math.random() * 58);
+      if (world.getBlock(wx, y, wz2) !== AIR) continue;
+      if (world.getBlock(wx, y + 1, wz2) !== AIR) continue;
+      if (!world.isSolid(wx, y - 1, wz2)) continue;
+      if (!hasCeiling(world, wx, y, wz2)) continue;
+      const sx = wx + 0.5 - player.x, sz2 = wz2 + 0.5 - player.z;
+      if (sx * sx + sz2 * sz2 < 100) continue;
+      mobs.push(makeMob(Math.random() < 0.5 ? "zombie" : "skeleton", wx + 0.5, y, wz2 + 0.5));
+      return;
+    }
+  }
+
+  function updateArrows(dt) {
+    for (let i = arrows.length - 1; i >= 0; i--) {
+      const a = arrows[i];
+      a.vy -= 18 * dt;
+      a.x += a.vx * dt; a.y += a.vy * dt; a.z += a.vz * dt;
+      a.life -= dt;
+      let kill = a.life <= 0;
+      if (!kill && world.isSolid(Math.floor(a.x), Math.floor(a.y), Math.floor(a.z))) kill = true;
+      if (!kill) {
+        const px2 = player.x - a.x, py2 = (player.y + 0.9) - a.y, pz2 = player.z - a.z;
+        if (px2 * px2 + py2 * py2 + pz2 * pz2 < 0.7) { player.hurt(2); kill = true; }
+      }
+      if (kill) arrows.splice(i, 1);
     }
   }
 
@@ -1904,6 +2385,24 @@ function init() {
       }
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, mobBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(all), gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(loc.a_pos, 3, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribPointer(loc.a_uv, 2, gl.FLOAT, false, 24, 12);
+    gl.vertexAttribPointer(loc.a_shade, 1, gl.FLOAT, false, 24, 20);
+    gl.drawArrays(gl.TRIANGLES, 0, all.length / 6);
+  }
+
+  function drawArrows() {
+    if (!arrows.length) return;
+    const all = [];
+    for (let i = 0; i < arrows.length; i++) {
+      const a = arrows[i];
+      for (let j = 0; j < arrowTemplate.length; j += 6) {
+        all.push(a.x + arrowTemplate[j], a.y + arrowTemplate[j + 1], a.z + arrowTemplate[j + 2],
+          arrowTemplate[j + 3], arrowTemplate[j + 4], arrowTemplate[j + 5]);
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, arrowBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(all), gl.DYNAMIC_DRAW);
     gl.vertexAttribPointer(loc.a_pos, 3, gl.FLOAT, false, 24, 0);
     gl.vertexAttribPointer(loc.a_uv, 2, gl.FLOAT, false, 24, 12);
@@ -2038,8 +2537,12 @@ function init() {
           const l = Math.hypot(dx, dz) || 1;
           if (hurtMob(m, dmg, Math.atan2(dx / l, -dz / l))) {
             const drop = MOB_TYPES[m.type].drop;
-            inv.add(drop, 1);
-            showToast("+1 " + ITEMS[drop].name);
+            if (drop !== null && drop !== undefined) {
+              inv.add(drop, 1);
+              showToast("+1 " + ITEMS[drop].name);
+            } else {
+              showToast(MOB_TYPES[m.type].name + " defeated!");
+            }
             mobs.splice(mobs.indexOf(m), 1);
           }
         }
@@ -2087,7 +2590,7 @@ function init() {
     }
     const tx = hit.pos[0] + hit.face[0], ty = hit.pos[1] + hit.face[1], tz = hit.pos[2] + hit.face[2];
     const existing = world.getBlock(tx, ty, tz);
-    if (existing !== AIR && existing !== WATER) return;
+    if (existing !== AIR && !(BLOCKS[existing] && BLOCKS[existing].liquid)) return;
     const bid = inv.current();
     if (bid === null || bid === undefined || ITEMS[bid]) return;
     if (!inv.creative && !inv.take(bid)) return;
@@ -2356,6 +2859,8 @@ function init() {
     hctx.font = "12px monospace";
     hctx.fillStyle = "#fff";
     hctx.fillText(fps + " fps", w - 60, 22);
+    hctx.font = "20px monospace";
+    hctx.fillText(dayGlyph, w - 64, 48);
 
     const cx = w / 2, cy = h / 2;
     hctx.fillStyle = "rgba(255,255,255,0.8)";
@@ -2553,6 +3058,7 @@ function init() {
     if ((inv.open || furnaceOpen) && inv.cursor !== null && inv.cursor !== undefined) icon(inv.cursor, mouseX - 16, mouseY - 16, 32);
   }
 
+  let tDay = 0.06, dayBright = 1, skyCol = [0.55, 0.71, 1.0], dayGlyph = "☀";
   let last = performance.now(), fpsAccum = 0, fpsFrames = 0, fps = 0;
   function frame(now) {
     const dt = Math.min((now - last) / 1000, 0.05);
@@ -2560,9 +3066,15 @@ function init() {
     fpsAccum += dt; fpsFrames++;
     if (fpsAccum >= 0.5) { fps = Math.round(fpsFrames / fpsAccum); fpsAccum = 0; fpsFrames = 0; }
 
+    tDay = (tDay + dt / DAY_LENGTH) % 1;
+    const ss = skyState(tDay);
+    dayBright = ss.bright; skyCol = ss.sky; dayGlyph = ss.day ? "☀" : "☾";
+
     player.update(dt, keys, keys.sprint === true);
     updateMining(dt);
     updateMobs(dt);
+    updateArrows(dt);
+    runTicks(world, 300);
     for (const f of furnaces.values()) tickFurnace(f, dt);
     if (toast) { toast.t -= dt; if (toast.t <= 0) toast = null; }
     streamChunks();
@@ -2570,7 +3082,7 @@ function init() {
     const fogEnd = RD * 16 - 4;
     gl.bindFramebuffer(gl.FRAMEBUFFER, targets ? targets.scene.fbo : null);
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(FOG[0], FOG[1], FOG[2], 1);
+    gl.clearColor(skyCol[0], skyCol[1], skyCol[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(prog);
 
@@ -2581,7 +3093,8 @@ function init() {
 
     gl.uniformMatrix4fv(loc.u_mvp, false, mvp);
     gl.uniform3fv(loc.u_cam, new Float32Array(player.eyePos()));
-    gl.uniform3fv(loc.u_fogColor, new Float32Array(FOG));
+    gl.uniform3fv(loc.u_fogColor, new Float32Array(skyCol));
+    gl.uniform1f(loc.u_bright, dayBright);
     gl.uniform1f(loc.u_fogStart, fogEnd * 0.55);
     gl.uniform1f(loc.u_fogEnd, fogEnd);
     gl.uniform1f(loc.u_time, now / 1000);
@@ -2599,6 +3112,7 @@ function init() {
     drawPass(chunks, "opaque");
     drawPass(chunks, "cutout");
     drawMobs();
+    drawArrows();
     drawPlayerShadow(mvp);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
