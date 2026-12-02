@@ -1748,7 +1748,7 @@ function init() {
       for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
         const stripe = (hash2i(x, 0, 161) - 0.5) * 16;
         const n = nz(x, y, 162) * 6;
-        const v = 82 + stripe + n;
+        const v = 108 + stripe + n;
         put(d, x, y, v, v, v + 5);
       }
     });
@@ -1829,7 +1829,7 @@ function init() {
       for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
         const stripe = (hash2i(x, 0, sd) - 0.5) * 16;
         const n = nz(x, y, sd + 1) * 6;
-        const v = 82 + stripe + n;
+        const v = 108 + stripe + n;
         px(d, x, y, v, v, v + 5);
       }
       const blobs = [[3, 3], [10, 2], [5, 10]];
