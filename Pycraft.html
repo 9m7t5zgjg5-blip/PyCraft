@@ -92,6 +92,7 @@ const COAL_ORE = 24, IRON_ORE = 25, GOLD_ORE = 26, DIAMOND_ORE = 27;
 const DEEPSLATE = 28, CRAFTING_TABLE = 29, FURNACE = 30;
 const RAW_PORKCHOP = 121, COOKED_PORKCHOP = 122, RAW_MUTTON = 123, COOKED_MUTTON = 124;
 const RAW_BEEF = 125, COOKED_BEEF = 126, COAL = 127;
+const RAW_CHICKEN = 128, COOKED_CHICKEN = 129;
 
 function B(name, top, side, bottom, opts) {
   opts = opts || {};
@@ -174,12 +175,15 @@ FI(RAW_MUTTON, "Raw Mutton", "mutton", true, 2);
 FI(COOKED_MUTTON, "Cooked Mutton", "mutton", false, 5);
 FI(RAW_BEEF, "Raw Beef", "beef", true, 2);
 FI(COOKED_BEEF, "Cooked Beef", "beef", false, 6);
+FI(RAW_CHICKEN, "Raw Chicken", "chicken", true, 2);
+FI(COOKED_CHICKEN, "Cooked Chicken", "chicken", false, 6);
 T(COAL, "Coal", "coal", null);
 
 const SMELT = {};
 SMELT[RAW_PORKCHOP] = COOKED_PORKCHOP;
 SMELT[RAW_MUTTON] = COOKED_MUTTON;
 SMELT[RAW_BEEF] = COOKED_BEEF;
+SMELT[RAW_CHICKEN] = COOKED_CHICKEN;
 const FUEL = {};
 FUEL[COAL] = 32;
 FUEL[STICK] = 2;
@@ -246,6 +250,7 @@ const CREATIVE_PALETTE = [
 ];
 CREATIVE_PALETTE.push(STICK);
 CREATIVE_PALETTE.push(RAW_PORKCHOP, COOKED_PORKCHOP, RAW_MUTTON, COOKED_MUTTON, RAW_BEEF, COOKED_BEEF, COAL);
+CREATIVE_PALETTE.push(RAW_CHICKEN, COOKED_CHICKEN);
 for (let ti = 101; ti <= 120; ti++) CREATIVE_PALETTE.push(ti);
 
 const TILE_NAMES = [
@@ -259,6 +264,7 @@ const TILE_NAMES = [
   "deepslate", "crafting_top", "crafting_side",
   "furnace_top", "furnace_front", "furnace_side",
   "pig_skin", "pig_face", "sheep_wool", "sheep_face", "cow_hide", "cow_face",
+  "chicken_body", "chicken_face", "chicken_beak", "chicken_legs", "chicken_wing",
 ];
 const TILE_INDEX = {};
 TILE_NAMES.forEach(function (n, i) { TILE_INDEX[n] = i; });
@@ -588,11 +594,12 @@ function makePlayer(world, x, z) {
   const p = {
     world: world, x: x, y: 80, z: z, vx: 0, vy: 0, vz: 0,
     yaw: 0, pitch: 0, onGround: false, flying: false, inWater: false,
-    health: 10, sx: x, sz: z,
+    health: 10, sx: x, sz: z, creative: false,
     spawn: function () {
       this.y = Math.max(this.world.gen.fieldsAt(Math.floor(this.x), Math.floor(this.z))[1] + 2, 40);
     },
     hurt: function (n) {
+      if (this.creative) return;
       this.health -= n;
       if (this.health <= 0) {
         this.health = 10;
@@ -725,6 +732,7 @@ const MOB_TYPES = {
   pig: { w: 0.9, h: 0.95, speed: 1.6, health: 10, drop: RAW_PORKCHOP, name: "Pig" },
   sheep: { w: 0.9, h: 1.15, speed: 1.4, health: 8, drop: RAW_MUTTON, name: "Sheep" },
   cow: { w: 0.9, h: 1.4, speed: 1.3, health: 10, drop: RAW_BEEF, name: "Cow" },
+  chicken: { w: 0.45, h: 0.8, speed: 1.3, health: 4, drop: RAW_CHICKEN, name: "Chicken" },
 };
 
 function makeMob(type, x, y, z) {
@@ -850,6 +858,13 @@ function buildMobTemplate(type) {
     mobLegs(arr, 0.28, 0.5, 0.45, "sheep_wool");
     boxTo(arr, -0.4, 0.45, -0.65, 0.4, 1.05, 0.65, tileAll("sheep_wool"));
     boxTo(arr, -0.2, 0.75, -1.0, 0.2, 1.1, -0.6, { top: "sheep_wool", bottom: "sheep_wool", side: "sheep_wool", front: "sheep_face", back: "sheep_wool" });
+  } else if (type === "chicken") {
+    mobLegs(arr, 0.12, 0.14, 0.25, "chicken_legs");
+    boxTo(arr, -0.2, 0.25, -0.28, 0.2, 0.58, 0.28, tileAll("chicken_body"));
+    boxTo(arr, -0.27, 0.3, -0.24, -0.19, 0.52, 0.24, tileAll("chicken_wing"));
+    boxTo(arr, 0.19, 0.3, -0.24, 0.27, 0.52, 0.24, tileAll("chicken_wing"));
+    boxTo(arr, -0.12, 0.52, -0.5, 0.12, 0.78, -0.26, { top: "chicken_body", bottom: "chicken_body", side: "chicken_body", front: "chicken_face", back: "chicken_body" });
+    boxTo(arr, -0.05, 0.6, -0.6, 0.05, 0.66, -0.5, tileAll("chicken_beak"));
   } else {
     mobLegs(arr, 0.32, 0.55, 0.55, "cow_hide");
     boxTo(arr, -0.45, 0.55, -0.7, 0.45, 1.25, 0.7, tileAll("cow_hide"));
@@ -1060,7 +1075,7 @@ function selfTest() {
   console.log("== tools ==");
   const kinds = ["pickaxe", "axe", "shovel", "sword"];
   const tiers = ["wood", "stone", "iron", "gold", "diamond"];
-  let toolsOk = Object.keys(ITEMS).length === 28;
+  let toolsOk = Object.keys(ITEMS).length === 30;
   for (let k = 0; k < kinds.length && toolsOk; k++) {
     for (let t = 0; t < tiers.length && toolsOk; t++) {
       let found = false;
@@ -1076,7 +1091,7 @@ function selfTest() {
 
   console.log("== mobs ==");
   const mt = Object.keys(MOB_TYPES);
-  check("3 mob types", mt.length === 3, mt.join(","));
+  check("4 mob types", mt.length === 4, mt.join(","));
   let dropsOk = true;
   for (let i = 0; i < mt.length; i++) {
     const it = ITEMS[MOB_TYPES[mt[i]].drop];
@@ -1095,7 +1110,15 @@ function selfTest() {
   check("hurtMob kills", hurtMob(mob2, 999, 0) === true);
   const mob3 = makeMob("cow", 8.5, 80, 8.5);
   check("hurtMob panics", hurtMob(mob3, 1, 0) === false && mob3.state === "panic");
-  for (const tp of ["pig", "sheep", "cow"]) {
+  const mob4 = makeMob("chicken", 8.5, 80, 8.5);
+  for (let i = 0; i < 400; i++) mobAI(mob4, wm, 1 / 60);
+  check("chicken rests on ground", mob4.onGround && isFinite(mob4.y));
+  const pc = makePlayer(wm, 8.5, 8.5);
+  pc.creative = false; pc.health = 6; pc.hurt(2);
+  check("player takes damage in survival", pc.health === 4);
+  pc.creative = true; pc.hurt(10);
+  check("player immune in creative", pc.health === 4);
+  for (const tp of ["pig", "sheep", "cow", "chicken"]) {
     const tpl = buildMobTemplate(tp);
     let okT = tpl.length > 0 && tpl.length % 6 === 0;
     for (let i = 0; i < tpl.length && okT; i += 6) {
@@ -1105,7 +1128,7 @@ function selfTest() {
   }
 
   console.log("== furnace / food ==");
-  check("smelt map covers meats", SMELT[RAW_PORKCHOP] === COOKED_PORKCHOP && SMELT[RAW_MUTTON] === COOKED_MUTTON && SMELT[RAW_BEEF] === COOKED_BEEF);
+  check("smelt map covers meats", SMELT[RAW_PORKCHOP] === COOKED_PORKCHOP && SMELT[RAW_MUTTON] === COOKED_MUTTON && SMELT[RAW_BEEF] === COOKED_BEEF && SMELT[RAW_CHICKEN] === COOKED_CHICKEN);
   check("fuel values", FUEL[COAL] > 0 && FUEL[OAK_PLANKS] > 0 && FUEL[OAK_LOG] > 0);
   check("cooked food better than raw", ITEMS[COOKED_PORKCHOP].food > ITEMS[RAW_PORKCHOP].food && ITEMS[COOKED_BEEF].food > ITEMS[RAW_BEEF].food);
   const f1 = { input: RAW_PORKCHOP, fuel: COAL, output: null, burn: 0, burnMax: 1, cook: 0 };
@@ -1613,6 +1636,46 @@ function init() {
       }
     });
 
+    paint(TILE_INDEX.chicken_body, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (snoise(x / 24, y / 24, 131) - 0.5) * 14 + (r() * 2 - 1) * 4;
+        px(d, x, y, 244 + v, 240 + v, 230 + v);
+      }
+    });
+
+    paint(TILE_INDEX.chicken_face, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (r() * 2 - 1) * 4;
+        px(d, x, y, 244 + v, 240 + v, 230 + v);
+      }
+      for (let y = TP * 0.26; y < TP * 0.42; y++) {
+        for (let x = TP * 0.16; x < TP * 0.32; x++) px(d, x, y, 22, 22, 26);
+        for (let x = TP * 0.68; x < TP * 0.84; x++) px(d, x, y, 22, 22, 26);
+      }
+      for (let y = TP * 0.72; y < TP * 0.9; y++) for (let x = TP * 0.36; x < TP * 0.64; x++) px(d, x, y, 214, 66, 66);
+    });
+
+    paint(TILE_INDEX.chicken_beak, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (r() * 2 - 1) * 8;
+        px(d, x, y, 238 + v, 168 + v, 40 + v);
+      }
+    });
+
+    paint(TILE_INDEX.chicken_legs, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (r() * 2 - 1) * 10;
+        px(d, x, y, 230 + v, 158 + v, 44 + v);
+      }
+    });
+
+    paint(TILE_INDEX.chicken_wing, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (snoise(x / 20, y / 20, 141) - 0.5) * 20 + (r() * 2 - 1) * 5;
+        px(d, x, y, 236 + v, 230 + v, 216 + v);
+      }
+    });
+
     return cv;
   }
   const atlasCanvas = buildAtlas();
@@ -1967,7 +2030,11 @@ function init() {
     craft: [],
     craftSize: 2,
     cursor: null,
-    toggleMode: function () { this.creative = !this.creative; },
+    toggleMode: function () {
+      this.creative = !this.creative;
+      player.creative = this.creative;
+      showToast(this.creative ? "Creative mode - you can't die" : "Survival mode");
+    },
     current: function () { return this.hotbar[this.selected]; },
     add: function (bid, n) {
       const blk = BLOCKS[bid];
@@ -1995,7 +2062,7 @@ function init() {
   let toast = null;
   function showToast(msg) { toast = { msg: msg, t: 2.5 }; }
 
-  const mobTemplate = { pig: buildMobTemplate("pig"), sheep: buildMobTemplate("sheep"), cow: buildMobTemplate("cow") };
+  const mobTemplate = { pig: buildMobTemplate("pig"), sheep: buildMobTemplate("sheep"), cow: buildMobTemplate("cow"), chicken: buildMobTemplate("chicken") };
   const mobBuf = gl.createBuffer();
 
   function updateMobs(dt) {
@@ -2027,7 +2094,7 @@ function init() {
       if (b !== AIR && b !== WATER) { if (b === GRASS) gy = y; break; }
     }
     if (gy < 0) return;
-    const type = ["pig", "sheep", "cow"][Math.floor(Math.random() * 3)];
+    const type = ["pig", "sheep", "cow", "chicken"][Math.floor(Math.random() * 4)];
     mobs.push(makeMob(type, c.cx * 16 + lx + 0.5, gy - YO + 1, c.cz * 16 + lz + 0.5));
   }
 
@@ -2437,12 +2504,13 @@ function init() {
     porkchop: ["...DDDD...", "..DMMMMD..", ".DMLMMMMD.", ".DMMMMMMD.", "..DMMMMD..", "..DMMMD...", ".DBBDD....", "BBB......."],
     mutton: ["....DDDD..", "...DMMMMD.", "..DMLMMMD.", "..DMMMMMD.", "...DMMD...", "...BDD....", "..BB......", ".BB......."],
     beef: ["..........", ".DDDDDDDD.", "DMLMMMMMDD", "DMMMMMMMMD", "DMMMMMMMD.", ".DDDDDDD..", "..........", ".........."],
+    chicken: ["..........", "....DDD...", "...DMMMD..", "..DMLMMD..", "..DMMMMD..", "...DMMD...", "....BB....", "...B..B..."],
   };
   function drawFood(it, x, y, s) {
     const map = FOOD_PIX[it.shape];
     const u = s / 10;
-    const rawCol = { porkchop: [236, 120, 110], mutton: [196, 60, 60], beef: [176, 44, 44] };
-    const cookCol = { porkchop: [184, 116, 64], mutton: [164, 92, 52], beef: [148, 84, 48] };
+    const rawCol = { porkchop: [236, 120, 110], mutton: [196, 60, 60], beef: [176, 44, 44], chicken: [246, 213, 181] };
+    const cookCol = { porkchop: [184, 116, 64], mutton: [164, 92, 52], beef: [148, 84, 48], chicken: [206, 143, 86] };
     const M = (it.raw ? rawCol : cookCol)[it.shape] || [200, 100, 100];
     const D = [M[0] * 0.55, M[1] * 0.55, M[2] * 0.55];
     const L = [Math.min(255, M[0] * 1.2 + 40), Math.min(255, M[1] * 1.2 + 40), Math.min(255, M[2] * 1.2 + 40)];

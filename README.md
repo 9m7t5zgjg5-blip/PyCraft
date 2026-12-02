@@ -28,7 +28,7 @@ Deploy from a branch → `main` / `(root)` → Save*, then visit
 | `Ctrl` | Sprint |
 | Scroll or `1`–`9` | Select hotbar slot |
 | `E` | Open / close inventory |
-| `G` | Toggle inventory mode |
+| `G` | Toggle Creative / Survival mode (no dying in Creative) |
 | `F` | Toggle flying |
 | `H` | Toggle help overlay |
 | `Esc` | Close menus / release mouse |
@@ -36,8 +36,10 @@ Deploy from a branch → `main` / `(root)` → Save*, then visit
 ## Features
 
 - Procedurally generated voxel terrain
+- Animals: pigs, sheep, cows and **chickens** roaming the world (chickens drop raw chicken — cook it in a furnace)
 - Mine and place blocks, hotbar with 9 slots
 - Inventory system with crafting/furnace UI
+- **Creative mode** (`G`): unlimited blocks and you can't die — toggle back to Survival any time
 - Survival-style mode plus a flying mode (`F`)
 - WebGL rendering — runs entirely client-side, nothing is uploaded anywhere
 
