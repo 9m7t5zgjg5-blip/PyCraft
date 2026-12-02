@@ -1,0 +1,2772 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>PyCraft 2 JS</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:monospace}
+  canvas{display:block;position:fixed;left:0;top:0}
+  #hud{pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="hud"></canvas>
+<script>
+if (typeof document !== "undefined") (function () {
+  function showErr(msg) {
+    var d = document.createElement("div");
+    d.style.cssText = "position:fixed;left:0;top:0;right:0;background:#2a0a0a;color:#ff9a9a;font:12px monospace;padding:10px;white-space:pre-wrap;z-index:9999";
+    d.textContent = msg;
+    document.body.appendChild(d);
+  }
+  window.addEventListener("error", function (e) {
+    showErr("PyCraft error: " + e.message + (e.lineno ? ("\nline " + e.lineno) : ""));
+  });
+  window.__pycraftErr = showErr;
+})();
+</script>
+<script>
+"use strict";
+
+/* ============================== NOISE ============================== */
+
+function hash2i(x, z, seed) {
+  let h = (Math.imul(x, 374761393) + Math.imul(z, 668265263) + Math.imul(seed, 1013904223) + 12345) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+function hash3i(x, y, z, seed) {
+  let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 2147483647) + Math.imul(seed, 1013904223) + 54321) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+function perlin2(x, y, seed) {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const fx = x - x0, fy = y - y0;
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  function g(ix, iy, dx, dy) {
+    const a = (hash2i(ix, iy, seed) * 1024 | 0) / 1024 * 2 * Math.PI;
+    return dx * Math.cos(a) + dy * Math.sin(a);
+  }
+  const n00 = g(x0, y0, fx, fy), n10 = g(x0 + 1, y0, fx - 1, fy);
+  const n01 = g(x0, y0 + 1, fx, fy - 1), n11 = g(x0 + 1, y0 + 1, fx - 1, fy - 1);
+  return (n00 * (1 - u) + n10 * u) * (1 - v) + (n01 * (1 - u) + n11 * u) * v;
+}
+
+function fbm2(x, y, oct, seed) {
+  let total = 0, amp = 1, freq = 1, norm = 0;
+  for (let i = 0; i < oct; i++) {
+    total += perlin2(x * freq, y * freq, seed + i * 131) * amp;
+    norm += amp; amp *= 0.5; freq *= 2;
+  }
+  return total / norm;
+}
+
+function value3(x, y, z, seed) {
+  const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z);
+  const fx = x - x0, fy = y - y0, fz = z - z0;
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy), w = fz * fz * (3 - 2 * fz);
+  const c000 = hash3i(x0, y0, z0, seed), c100 = hash3i(x0 + 1, y0, z0, seed);
+  const c010 = hash3i(x0, y0 + 1, z0, seed), c110 = hash3i(x0 + 1, y0 + 1, z0, seed);
+  const c001 = hash3i(x0, y0, z0 + 1, seed), c101 = hash3i(x0 + 1, y0, z0 + 1, seed);
+  const c011 = hash3i(x0, y0 + 1, z0 + 1, seed), c111 = hash3i(x0 + 1, y0 + 1, z0 + 1, seed);
+  const nx00 = c000 * (1 - u) + c100 * u, nx10 = c010 * (1 - u) + c110 * u;
+  const nx01 = c001 * (1 - u) + c101 * u, nx11 = c011 * (1 - u) + c111 * u;
+  return (nx00 * (1 - v) + nx10 * v) * (1 - w) + (nx01 * (1 - v) + nx11 * v) * w;
+}
+
+/* ============================== BLOCKS ============================== */
+
+const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, COBBLESTONE = 4, SAND = 5, GRAVEL = 6, BEDROCK = 7;
+const OAK_LOG = 8, OAK_LEAVES = 9, OAK_PLANKS = 10;
+const DARK_OAK_LOG = 11, DARK_OAK_LEAVES = 12, DARK_OAK_PLANKS = 13;
+const ACACIA_LOG = 14, ACACIA_LEAVES = 15, ACACIA_PLANKS = 16;
+const CHERRY_LOG = 17, CHERRY_LEAVES = 18, CHERRY_PLANKS = 19;
+const WATER = 20, GLASS = 21, BRICKS = 22, SANDSTONE = 23;
+const COAL_ORE = 24, IRON_ORE = 25, GOLD_ORE = 26, DIAMOND_ORE = 27;
+const DEEPSLATE = 28, CRAFTING_TABLE = 29, FURNACE = 30;
+const RAW_PORKCHOP = 121, COOKED_PORKCHOP = 122, RAW_MUTTON = 123, COOKED_MUTTON = 124;
+const RAW_BEEF = 125, COOKED_BEEF = 126, COAL = 127;
+
+function B(name, top, side, bottom, opts) {
+  opts = opts || {};
+  return { name: name, top: top, side: side, bottom: bottom,
+    transparent: !!opts.transparent, liquid: !!opts.liquid,
+    drop: opts.drop !== undefined ? opts.drop : null,
+    hard: opts.hard !== undefined ? opts.hard : 1.0,
+    tool: opts.tool || null };
+}
+
+const BLOCKS = {};
+BLOCKS[AIR] = B("Air", null, null, null, { transparent: true });
+BLOCKS[GRASS] = B("Grass Block", "grass_top", "grass_side", "dirt", { drop: DIRT, hard: 0.6, tool: "shovel" });
+BLOCKS[DIRT] = B("Dirt", "dirt", "dirt", "dirt", { hard: 0.5, tool: "shovel" });
+BLOCKS[STONE] = B("Stone", "stone", "stone", "stone", { drop: COBBLESTONE, hard: 2.5, tool: "pickaxe" });
+BLOCKS[COBBLESTONE] = B("Cobblestone", "cobblestone", "cobblestone", "cobblestone", { hard: 2.5, tool: "pickaxe" });
+BLOCKS[SAND] = B("Sand", "sand", "sand", "sand", { hard: 0.5, tool: "shovel" });
+BLOCKS[GRAVEL] = B("Gravel", "gravel", "gravel", "gravel", { hard: 0.6, tool: "shovel" });
+BLOCKS[BEDROCK] = B("Bedrock", "bedrock", "bedrock", "bedrock", { hard: Infinity });
+BLOCKS[OAK_LOG] = B("Oak Log", "oak_log_top", "oak_log", "oak_log_top", { hard: 1.4, tool: "axe" });
+BLOCKS[OAK_LEAVES] = B("Oak Leaves", "oak_leaves", "oak_leaves", "oak_leaves", { transparent: true, hard: 0.25 });
+BLOCKS[OAK_PLANKS] = B("Oak Planks", "oak_planks", "oak_planks", "oak_planks", { hard: 1.4, tool: "axe" });
+BLOCKS[DARK_OAK_LOG] = B("Dark Oak Log", "dark_oak_log_top", "dark_oak_log", "dark_oak_log_top", { hard: 1.4, tool: "axe" });
+BLOCKS[DARK_OAK_LEAVES] = B("Dark Oak Leaves", "dark_oak_leaves", "dark_oak_leaves", "dark_oak_leaves", { transparent: true, hard: 0.25 });
+BLOCKS[DARK_OAK_PLANKS] = B("Dark Oak Planks", "dark_oak_planks", "dark_oak_planks", "dark_oak_planks", { hard: 1.4, tool: "axe" });
+BLOCKS[ACACIA_LOG] = B("Acacia Log", "acacia_log_top", "acacia_log", "acacia_log_top", { hard: 1.4, tool: "axe" });
+BLOCKS[ACACIA_LEAVES] = B("Acacia Leaves", "acacia_leaves", "acacia_leaves", "acacia_leaves", { transparent: true, hard: 0.25 });
+BLOCKS[ACACIA_PLANKS] = B("Acacia Planks", "acacia_planks", "acacia_planks", "acacia_planks", { hard: 1.4, tool: "axe" });
+BLOCKS[CHERRY_LOG] = B("Cherry Log", "cherry_log_top", "cherry_log", "cherry_log_top", { hard: 1.4, tool: "axe" });
+BLOCKS[CHERRY_LEAVES] = B("Cherry Leaves", "cherry_leaves", "cherry_leaves", "cherry_leaves", { transparent: true, hard: 0.25 });
+BLOCKS[CHERRY_PLANKS] = B("Cherry Planks", "cherry_planks", "cherry_planks", "cherry_planks", { hard: 1.4, tool: "axe" });
+BLOCKS[WATER] = B("Water", "water", "water", "water", { transparent: true, liquid: true, hard: 0 });
+BLOCKS[GLASS] = B("Glass", "glass", "glass", "glass", { transparent: true, hard: 0.4 });
+BLOCKS[BRICKS] = B("Bricks", "bricks", "bricks", "bricks", { hard: 2.8, tool: "pickaxe" });
+BLOCKS[SANDSTONE] = B("Sandstone", "sandstone_top", "sandstone", "sandstone_bottom", { hard: 1.2, tool: "pickaxe" });
+BLOCKS[COAL_ORE] = B("Coal Ore", "coal_ore", "coal_ore", "coal_ore", { drop: COAL, hard: 3.0, tool: "pickaxe" });
+BLOCKS[IRON_ORE] = B("Iron Ore", "iron_ore", "iron_ore", "iron_ore", { hard: 3.2, tool: "pickaxe" });
+BLOCKS[GOLD_ORE] = B("Gold Ore", "gold_ore", "gold_ore", "gold_ore", { hard: 3.2, tool: "pickaxe" });
+BLOCKS[DIAMOND_ORE] = B("Diamond Ore", "diamond_ore", "diamond_ore", "diamond_ore", { hard: 3.5, tool: "pickaxe" });
+BLOCKS[DEEPSLATE] = B("Deepslate", "deepslate", "deepslate", "deepslate", { hard: 3.5, tool: "pickaxe" });
+BLOCKS[CRAFTING_TABLE] = B("Crafting Table", "crafting_top", "crafting_side", "oak_planks", { hard: 1.4, tool: "axe" });
+BLOCKS[FURNACE] = B("Furnace", "furnace_top", "furnace_front", "furnace_top", { hard: 3.5, tool: "pickaxe" });
+
+/* ============================== ITEMS & CRAFTING ============================== */
+
+const STICK = 100;
+const ITEMS = {};
+function T(id, name, kind, tier) { ITEMS[id] = { name: name, kind: kind, tier: tier }; }
+T(STICK, "Stick", null, null);
+const TIER_SPEED = { wood: 2, stone: 4, iron: 6, gold: 12, diamond: 8 };
+const TIER_COLORS = { wood: [162,131,79], stone: [130,130,130], iron: [216,216,216], gold: [250,222,80], diamond: [98,231,240] };
+const PLANK_IDS = [OAK_PLANKS, DARK_OAK_PLANKS, ACACIA_PLANKS, CHERRY_PLANKS];
+const LOG_IDS = [OAK_LOG, DARK_OAK_LOG, ACACIA_LOG, CHERRY_LOG];
+const LOG_TO_PLANK = {};
+LOG_IDS.forEach(function (l, i) { LOG_TO_PLANK[l] = PLANK_IDS[i]; });
+const RECIPES = [
+  { p: [["P"], ["P"]], out: [STICK, 4] },
+  { p: [["P", "P"], ["P", "P"]], out: [CRAFTING_TABLE, 1] },
+  { p: [[COBBLESTONE, COBBLESTONE, COBBLESTONE], [COBBLESTONE, null, COBBLESTONE], [COBBLESTONE, COBBLESTONE, COBBLESTONE]], out: [FURNACE, 1] },
+];
+const TOOL_MATS = [["P","Wooden","wood"],[COBBLESTONE,"Stone","stone"],[IRON_ORE,"Iron","iron"],[GOLD_ORE,"Golden","gold"],[DIAMOND_ORE,"Diamond","diamond"]];
+TOOL_MATS.forEach(function (m, mi) {
+  const base = 101 + mi * 4;
+  T(base, m[1] + " Pickaxe", "pickaxe", m[2]);
+  T(base + 1, m[1] + " Axe", "axe", m[2]);
+  T(base + 2, m[1] + " Shovel", "shovel", m[2]);
+  T(base + 3, m[1] + " Sword", "sword", m[2]);
+  const M = m[0];
+  RECIPES.push({ p: [[M, M, M], [null, STICK, null], [null, STICK, null]], out: [base, 1] });
+  RECIPES.push({ p: [[M, M], [M, STICK], [null, STICK]], out: [base + 1, 1] });
+  RECIPES.push({ p: [[M], [STICK], [STICK]], out: [base + 2, 1] });
+  RECIPES.push({ p: [[M], [M], [STICK]], out: [base + 3, 1] });
+  RECIPES.push({ p: [[M, M], [STICK, M], [STICK, null]], out: [base + 1, 1] });
+});
+
+function FI(id, name, shape, raw, food) { ITEMS[id] = { name: name, kind: "food", tier: null, shape: shape, raw: raw, food: food }; }
+FI(RAW_PORKCHOP, "Raw Porkchop", "porkchop", true, 2);
+FI(COOKED_PORKCHOP, "Cooked Porkchop", "porkchop", false, 6);
+FI(RAW_MUTTON, "Raw Mutton", "mutton", true, 2);
+FI(COOKED_MUTTON, "Cooked Mutton", "mutton", false, 5);
+FI(RAW_BEEF, "Raw Beef", "beef", true, 2);
+FI(COOKED_BEEF, "Cooked Beef", "beef", false, 6);
+T(COAL, "Coal", "coal", null);
+
+const SMELT = {};
+SMELT[RAW_PORKCHOP] = COOKED_PORKCHOP;
+SMELT[RAW_MUTTON] = COOKED_MUTTON;
+SMELT[RAW_BEEF] = COOKED_BEEF;
+const FUEL = {};
+FUEL[COAL] = 32;
+FUEL[STICK] = 2;
+PLANK_IDS.forEach(function (p) { FUEL[p] = 6; });
+LOG_IDS.forEach(function (l) { FUEL[l] = 6; });
+const COOK_TIME = 4;
+
+function tickFurnace(f, dt) {
+  const outId = (f.input !== null && f.input !== undefined) ? SMELT[f.input] : null;
+  const canSmelt = !!outId && (f.output === null || f.output === undefined || f.output === outId);
+  if (f.burn > 0) f.burn -= dt;
+  if (f.burn <= 0 && canSmelt && f.fuel !== null && f.fuel !== undefined && FUEL[f.fuel]) {
+    f.burnMax = FUEL[f.fuel];
+    f.burn = f.burnMax;
+    f.fuel = null;
+  }
+  if (f.burn > 0 && canSmelt) {
+    f.cook += dt;
+    if (f.cook >= COOK_TIME) {
+      f.cook = 0;
+      f.output = outId;
+      f.input = null;
+    }
+  } else {
+    f.cook = 0;
+  }
+}
+
+function matchRecipe(cells, n) {
+  let filled = 0, single = null;
+  for (let i = 0; i < cells.length; i++) if (cells[i] !== null && cells[i] !== undefined) { filled++; single = cells[i]; }
+  if (filled === 1 && LOG_IDS.indexOf(single) >= 0) return { id: LOG_TO_PLANK[single], count: 4 };
+  if (filled === 0) return null;
+  let r0 = n, r1 = -1, c0 = n, c1 = -1;
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const v = cells[r * n + c];
+    if (v !== null && v !== undefined) { if (r < r0) r0 = r; if (r > r1) r1 = r; if (c < c0) c0 = c; if (c > c1) c1 = c; }
+  }
+  const h = r1 - r0 + 1, w = c1 - c0 + 1;
+  function test(p) {
+    if (p.length !== h || p[0].length !== w) return false;
+    for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
+      const want = p[r][c], got = cells[(r0 + r) * n + (c0 + c)];
+      if (want === null) { if (got !== null && got !== undefined) return false; }
+      else {
+        if (got === null || got === undefined) return false;
+        if (want === "P") { if (PLANK_IDS.indexOf(got) < 0) return false; }
+        else if (want !== got) return false;
+      }
+    }
+    return true;
+  }
+  for (let i = 0; i < RECIPES.length; i++) if (test(RECIPES[i].p)) return { id: RECIPES[i].out[0], count: RECIPES[i].out[1] };
+  return null;
+}
+
+const CREATIVE_PALETTE = [
+  GRASS, DIRT, STONE, COBBLESTONE, SAND, GRAVEL, SANDSTONE, BRICKS, GLASS,
+  OAK_LOG, OAK_PLANKS, OAK_LEAVES,
+  DARK_OAK_LOG, DARK_OAK_PLANKS, DARK_OAK_LEAVES,
+  ACACIA_LOG, ACACIA_PLANKS, ACACIA_LEAVES,
+  CHERRY_LOG, CHERRY_PLANKS, CHERRY_LEAVES,
+  COAL_ORE, IRON_ORE, GOLD_ORE, DIAMOND_ORE, BEDROCK, WATER, DEEPSLATE, CRAFTING_TABLE, FURNACE,
+];
+CREATIVE_PALETTE.push(STICK);
+CREATIVE_PALETTE.push(RAW_PORKCHOP, COOKED_PORKCHOP, RAW_MUTTON, COOKED_MUTTON, RAW_BEEF, COOKED_BEEF, COAL);
+for (let ti = 101; ti <= 120; ti++) CREATIVE_PALETTE.push(ti);
+
+const TILE_NAMES = [
+  "grass_top", "dirt", "grass_side", "stone", "cobblestone", "sand", "gravel", "bedrock",
+  "oak_log", "oak_log_top", "oak_planks", "oak_leaves",
+  "dark_oak_log", "dark_oak_log_top", "dark_oak_planks", "dark_oak_leaves",
+  "acacia_log", "acacia_log_top", "acacia_planks", "acacia_leaves",
+  "cherry_log", "cherry_log_top", "cherry_planks", "cherry_leaves",
+  "water", "glass", "bricks", "sandstone_top", "sandstone", "sandstone_bottom",
+  "coal_ore", "iron_ore", "gold_ore", "diamond_ore",
+  "deepslate", "crafting_top", "crafting_side",
+  "furnace_top", "furnace_front", "furnace_side",
+  "pig_skin", "pig_face", "sheep_wool", "sheep_face", "cow_hide", "cow_face",
+];
+const TILE_INDEX = {};
+TILE_NAMES.forEach(function (n, i) { TILE_INDEX[n] = i; });
+
+/* ============================== WORLDGEN ============================== */
+
+const CHUNK = 16, HEIGHT = 128, YO = 32, SEA = 30;
+const BIOME_CHERRY = 0, BIOME_FOREST = 1, BIOME_DARK_FOREST = 2, BIOME_SAVANNA = 3;
+const BIOME_NAMES = ["Cherry Grove", "Forest", "Dark Forest", "Savanna"];
+const TREE_DENSITY = [0.014, 0.022, 0.055, 0.005];
+
+function makeGen(seed) {
+  function fieldsAt(x, z) {
+    const base = fbm2(x * 0.008, z * 0.008, 4, seed);
+    const hills = fbm2(x * 0.025, z * 0.025, 3, seed + 7);
+    const m = fbm2(x * 0.0045, z * 0.0045, 3, seed + 55);
+    const t = fbm2(x * 0.0035, z * 0.0035, 3, seed + 101);
+    let biome;
+    if (t < -0.22) biome = BIOME_CHERRY;
+    else if (t < 0.04) biome = BIOME_FOREST;
+    else if (t < 0.30) biome = BIOME_DARK_FOREST;
+    else biome = BIOME_SAVANNA;
+    const savanna = biome === BIOME_SAVANNA;
+    const amp = savanna ? 10 : 22;
+    const mountain = Math.max(m, 0) * Math.max(m, 0) * 210 * (savanna ? 0.25 : 1);
+    return [biome, Math.floor(36 + base * amp + hills * 6 + mountain)];
+  }
+
+  function trunkBlock(biome) { return [CHERRY_LOG, OAK_LOG, DARK_OAK_LOG, ACACIA_LOG][biome]; }
+  function leafBlock(biome) { return [CHERRY_LEAVES, OAK_LEAVES, DARK_OAK_LEAVES, ACACIA_LEAVES][biome]; }
+
+  function treeBlocks(x, z, biome, ground, r2) {
+    const log = trunkBlock(biome), leaf = leafBlock(biome);
+    const out = [];
+    function put(wx, wy, wz, b, soft) { out.push([wx, wy, wz, b, soft !== false]); }
+
+    let th, top, dy, rad, yy, dx, dz;
+    if (biome === BIOME_CHERRY) {
+      th = 4 + Math.floor(r2 * 2); top = ground + th;
+      for (let y = ground + 1; y <= top; y++) put(x, y, z, log, false);
+      for (dy = 0; dy <= 1; dy++) {
+        yy = top - 1 + dy; rad = 3 - dy;
+        for (dx = -rad; dx <= rad; dx++) for (dz = -rad; dz <= rad; dz++) {
+          if (Math.abs(dx) === rad && Math.abs(dz) === rad) continue;
+          if (dx === 0 && dz === 0 && dy === 0) continue;
+          put(x + dx, yy, z + dz, leaf);
+        }
+      }
+      for (dx = -1; dx <= 1; dx++) for (dz = -1; dz <= 1; dz++) {
+        if (Math.abs(dx) + Math.abs(dz) === 2) continue;
+        put(x + dx, top + 1, z + dz, leaf);
+      }
+    } else if (biome === BIOME_FOREST) {
+      th = 4 + Math.floor(r2 * 3); top = ground + th;
+      for (let y = ground + 1; y <= top; y++) put(x, y, z, log, false);
+      const layers = [[-2, 2], [-1, 2]];
+      for (let li = 0; li < 2; li++) {
+        dy = layers[li][0]; rad = layers[li][1]; yy = top + dy;
+        for (dx = -rad; dx <= rad; dx++) for (dz = -rad; dz <= rad; dz++) {
+          if (Math.abs(dx) === rad && Math.abs(dz) === rad && hash2i(x + dx * 7 + dy, z + dz * 13, seed) < 0.6) continue;
+          if (dx === 0 && dz === 0 && dy < 0) continue;
+          put(x + dx, yy, z + dz, leaf);
+        }
+      }
+      for (dx = -1; dx <= 1; dx++) for (dz = -1; dz <= 1; dz++) {
+        if (Math.abs(dx) === 1 && Math.abs(dz) === 1) continue;
+        put(x + dx, top, z + dz, leaf);
+      }
+      put(x, top + 1, z, leaf);
+    } else if (biome === BIOME_DARK_FOREST) {
+      th = 6 + Math.floor(r2 * 3); top = ground + th;
+      for (let y = ground + 1; y <= top; y++) put(x, y, z, log, false);
+      const layers2 = [[-3, 3], [-2, 3], [-1, 2]];
+      for (let li = 0; li < 3; li++) {
+        dy = layers2[li][0]; rad = layers2[li][1]; yy = top + dy;
+        for (dx = -rad; dx <= rad; dx++) for (dz = -rad; dz <= rad; dz++) {
+          if (Math.abs(dx) === rad && Math.abs(dz) === rad) continue;
+          if (dx === 0 && dz === 0 && dy < 0) continue;
+          put(x + dx, yy, z + dz, leaf);
+        }
+      }
+      for (dx = -1; dx <= 1; dx++) for (dz = -1; dz <= 1; dz++) {
+        if (Math.abs(dx) + Math.abs(dz) <= 1) put(x + dx, top, z + dz, leaf);
+      }
+    } else {
+      th = 5 + Math.floor(r2 * 2); top = ground + th;
+      const sx = r2 < 0.33 ? -1 : (r2 > 0.66 ? 1 : 0);
+      const r7 = (r2 * 7) % 1;
+      const sz = r7 < 0.33 ? -1 : (r7 > 0.66 ? 1 : 0);
+      for (let y = ground + 1; y <= top - 2; y++) put(x, y, z, log, false);
+      for (let k = 0; k <= 1; k++) put(x + sx * k, top - 1 + k, z + sz * k, log, false);
+      const topx = x + sx, topz = z + sz;
+      for (dx = -3; dx <= 3; dx++) for (dz = -3; dz <= 3; dz++) {
+        if (Math.abs(dx) === 3 && Math.abs(dz) === 3) continue;
+        if (Math.abs(dx) + Math.abs(dz) > 4) continue;
+        put(topx + dx, top + 1, topz + dz, leaf);
+      }
+      for (dx = -1; dx <= 1; dx++) for (dz = -1; dz <= 1; dz++) {
+        if (Math.abs(dx) + Math.abs(dz) <= 1) put(topx + dx, top + 2, topz + dz, leaf);
+      }
+    }
+    return out;
+  }
+
+  function genChunk(cx, cz) {
+    const data = new Uint8Array(CHUNK * HEIGHT * CHUNK);
+    function di(x, y, z) { return (x * HEIGHT + (y + YO)) * CHUNK + z; }
+    const x0 = cx * CHUNK, z0 = cz * CHUNK;
+    const ext = 4, EN = CHUNK + 2 * ext;
+
+    const extH = new Int32Array(EN * EN), extB = new Int32Array(EN * EN);
+    for (let i = 0; i < EN; i++) for (let j = 0; j < EN; j++) {
+      const f = fieldsAt(x0 - ext + i, z0 - ext + j);
+      extB[i * EN + j] = f[0]; extH[i * EN + j] = f[1];
+    }
+
+    let yMax = 0;
+    for (let lx = 0; lx < CHUNK; lx++) for (let lz = 0; lz < CHUNK; lz++)
+      yMax = Math.max(yMax, extH[(lx + ext) * EN + (lz + ext)]);
+    yMax -= 4;
+    const yLo = -YO + 4, yHi = Math.max(8, yMax + 1);
+
+    for (let lx = 0; lx < CHUNK; lx++) for (let lz = 0; lz < CHUNK; lz++) {
+      const h = extH[(lx + ext) * EN + (lz + ext)];
+      const biome = extB[(lx + ext) * EN + (lz + ext)];
+      const beach = h <= SEA + 2;
+      const stoneTop = h - 4;
+      for (let y = -YO; y <= h; y++) {
+        let b;
+        if (y === -YO) b = BEDROCK;
+        else if (y <= stoneTop) {
+          if (y >= yLo && y < yHi && value3((x0 + lx) / 14, y / 18, (z0 + lz) / 14, seed + 313) > 0.62) continue;
+          const r = hash3i(x0 + lx, y, z0 + lz, seed + 777);
+          if (y < 0) b = DEEPSLATE;
+          else if (r < 0.0012 && y < 16) b = DIAMOND_ORE;
+          else if (r < 0.0032 && y < 32) b = GOLD_ORE;
+          else if (r < 0.009 && y < 48) b = IRON_ORE;
+          else if (r < 0.019 && y < 64) b = COAL_ORE;
+          else b = STONE;
+        } else if (y < h) b = beach ? SAND : DIRT;
+        else b = beach ? SAND : GRASS;
+        data[di(lx, y, lz)] = b;
+      }
+      for (let y = h + 1; y <= SEA; y++) data[di(lx, y, lz)] = WATER;
+      const ent = fbm2((x0 + lx) * 0.02, (z0 + lz) * 0.02, 2, seed + 999);
+      if (ent > 0.40 && h > SEA + 1) {
+        for (let y = h; y > -YO + 6; y--) {
+          data[di(lx, y, lz)] = AIR;
+          if (y > h - 4) {
+            if (lx > 0) data[di(lx - 1, y, lz)] = AIR;
+            if (lx < 15) data[di(lx + 1, y, lz)] = AIR;
+            if (lz > 0) data[di(lx, y, lz - 1)] = AIR;
+            if (lz < 15) data[di(lx, y, lz + 1)] = AIR;
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < EN; i++) for (let j = 0; j < EN; j++) {
+      const biome = extB[i * EN + j], h = extH[i * EN + j];
+      if (h <= SEA + 1) continue;
+      if (fbm2((x0 - ext + i) * 0.02, (z0 - ext + j) * 0.02, 2, seed + 999) > 0.40) continue;
+      if (hash2i(x0 - ext + i, z0 - ext + j, seed + 555) >= TREE_DENSITY[biome]) continue;
+      const r2 = hash2i(x0 - ext + i, z0 - ext + j, seed + 556);
+      const blocks = treeBlocks(x0 - ext + i, z0 - ext + j, biome, h, r2);
+      for (let t = 0; t < blocks.length; t++) {
+        const wx = blocks[t][0], wy = blocks[t][1], wz = blocks[t][2], b = blocks[t][3], soft = blocks[t][4];
+        const lx = wx - x0, lz = wz - z0;
+        if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK || wy < -YO || wy >= HEIGHT - YO) continue;
+        if (soft && data[di(lx, wy, lz)] !== AIR) continue;
+        data[di(lx, wy, lz)] = b;
+      }
+    }
+    return data;
+  }
+
+  return { fieldsAt: fieldsAt, genChunk: genChunk, seed: seed };
+}
+
+/* ============================== WORLD ============================== */
+
+const TRANSP = new Uint8Array(64);
+for (const idStr in BLOCKS) if (BLOCKS[idStr].transparent) TRANSP[idStr] = 1;
+TRANSP[AIR] = 1;
+const SOLID = new Uint8Array(64).fill(1);
+SOLID[AIR] = 0; SOLID[WATER] = 0;
+
+function makeWorld(seed) {
+  const gen = makeGen(seed);
+  const chunks = new Map();
+
+  function key(cx, cz) { return cx + "," + cz; }
+
+  function getChunk(cx, cz, create) {
+    const k = key(cx, cz);
+    let c = chunks.get(k);
+    if (!c && create !== false) {
+      c = { cx: cx, cz: cz, data: gen.genChunk(cx, cz), dirty: true, meshes: null };
+      chunks.set(k, c);
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (let i = 0; i < 4; i++) {
+        const n = chunks.get(key(cx + dirs[i][0], cz + dirs[i][1]));
+        if (n) n.dirty = true;
+      }
+    }
+    return c;
+  }
+
+  function getBlock(x, y, z) {
+    if (y < -YO || y >= HEIGHT - YO) return AIR;
+    const c = chunks.get(key(x >> 4, z >> 4));
+    if (!c) return AIR;
+    return c.data[((x & 15) * HEIGHT + (y + YO)) * CHUNK + (z & 15)];
+  }
+
+  function setBlock(x, y, z, bid) {
+    if (y < -YO + 1 || y >= HEIGHT - YO) return;
+    const cx = x >> 4, cz = z >> 4, lx = x & 15, lz = z & 15;
+    const c = chunks.get(key(cx, cz));
+    if (!c) return;
+    c.data[(lx * HEIGHT + (y + YO)) * CHUNK + lz] = bid;
+    c.dirty = true;
+    function mark(dx, dz) {
+      const n = chunks.get(key(cx + dx, cz + dz));
+      if (n) n.dirty = true;
+    }
+    if (lx === 0) mark(-1, 0);
+    if (lx === 15) mark(1, 0);
+    if (lz === 0) mark(0, -1);
+    if (lz === 15) mark(0, 1);
+  }
+
+  function isSolid(x, y, z) { return SOLID[getBlock(x, y, z)] === 1; }
+
+  return { gen: gen, chunks: chunks, getChunk: getChunk, getBlock: getBlock, setBlock: setBlock, isSolid: isSolid, key: key };
+}
+
+/* ============================== MESHER ============================== */
+
+const FACES = [
+  { d: [1, 0, 0], c: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]], uv: [[1, 0], [0, 0], [0, 1], [1, 1]], shade: 0.80, t: "side", t1: 1, t2: 2 },
+  { d: [-1, 0, 0], c: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], uv: [[0, 0], [1, 0], [1, 1], [0, 1]], shade: 0.80, t: "side", t1: 1, t2: 2 },
+  { d: [0, 1, 0], c: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]], uv: [[0, 1], [1, 1], [1, 0], [0, 0]], shade: 1.00, t: "top", t1: 0, t2: 2 },
+  { d: [0, -1, 0], c: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], uv: [[0, 0], [1, 0], [1, 1], [0, 1]], shade: 0.55, t: "bottom", t1: 0, t2: 2 },
+  { d: [0, 0, 1], c: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], uv: [[0, 0], [1, 0], [1, 1], [0, 1]], shade: 0.65, t: "side", t1: 0, t2: 1 },
+  { d: [0, 0, -1], c: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], uv: [[1, 0], [0, 0], [0, 1], [1, 1]], shade: 0.65, t: "side", t1: 0, t2: 1 },
+];
+const TRI = [0, 1, 2, 0, 2, 3];
+
+function buildMesh(world, chunk) {
+  const H = HEIGHT, PW = 20, PH = H + 2;
+  const P = new Uint8Array(PW * PH * PW);
+  function pi(x, y, z) { return ((x + 2) * PH + (y + 1)) * PW + (z + 2); }
+  const d = chunk.data;
+  for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) {
+    for (let y = 0; y < H; y++) P[pi(x, y, z)] = d[(x * H + y) * 16 + z];
+  }
+  const nXp = world.chunks.get(world.key(chunk.cx + 1, chunk.cz));
+  const nXm = world.chunks.get(world.key(chunk.cx - 1, chunk.cz));
+  const nZp = world.chunks.get(world.key(chunk.cx, chunk.cz + 1));
+  const nZm = world.chunks.get(world.key(chunk.cx, chunk.cz - 1));
+  for (let z = 0; z < 16; z++) for (let y = 0; y < H; y++) {
+    if (nXp) { P[pi(16, y, z)] = nXp.data[(0 * H + y) * 16 + z]; P[pi(17, y, z)] = nXp.data[(1 * H + y) * 16 + z]; }
+    if (nXm) { P[pi(-1, y, z)] = nXm.data[(15 * H + y) * 16 + z]; P[pi(-2, y, z)] = nXm.data[(14 * H + y) * 16 + z]; }
+  }
+  for (let x = 0; x < 16; x++) for (let y = 0; y < H; y++) {
+    if (nZp) { P[pi(x, y, 16)] = nZp.data[(x * H + y) * 16 + 0]; P[pi(x, y, 17)] = nZp.data[(x * H + y) * 16 + 1]; }
+    if (nZm) { P[pi(x, y, -1)] = nZm.data[(x * H + y) * 16 + 15]; P[pi(x, y, -2)] = nZm.data[(x * H + y) * 16 + 14]; }
+  }
+
+  function blocksLight(b) { return b !== AIR && b !== WATER && b !== GLASS; }
+  const colTop = new Int16Array(18 * 18);
+  for (let x = -1; x <= 16; x++) for (let z = -1; z <= 16; z++) {
+    let top = -2;
+    for (let y = H - 1; y >= -1; y--) {
+      if (blocksLight(P[pi(x, y, z)])) { top = y; break; }
+    }
+    colTop[(x + 1) * 18 + (z + 1)] = top;
+  }
+  function lightAt(x, y, z) {
+    if (y < -1 || y > H || x < -2 || x > 17 || z < -2 || z > 17) return 0;
+    return blocksLight(P[pi(x, y, z)]) ? 1 : 0;
+  }
+
+  const out = { opaque: [], cutout: [], water: [] };
+  const x0 = chunk.cx * CHUNK, z0 = chunk.cz * CHUNK;
+
+  for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let y = 0; y < H; y++) {
+    const bid = P[pi(x, y, z)];
+    if (bid === AIR) continue;
+    const blk = BLOCKS[bid];
+    for (let fi = 0; fi < 6; fi++) {
+      const f = FACES[fi];
+      const ax = x + f.d[0], ay = y + f.d[1], az = z + f.d[2];
+      const n = P[pi(ax, ay, az)];
+      if (!TRANSP[n] || n === bid) continue;
+      const tName = f.t === "top" ? blk.top : (f.t === "bottom" ? blk.bottom : blk.side);
+      const tIdx = TILE_INDEX[tName];
+      const tx = tIdx % 16, ty = Math.floor(tIdx / 16);
+      const arr = blk.liquid ? out.water : (blk.transparent ? out.cutout : out.opaque);
+      const lit = ay > colTop[(ax + 1) * 18 + (az + 1)] ? 1.0 : 0.62;
+      for (let k = 0; k < 6; k++) {
+        const i = TRI[k], c = f.c[i];
+        const s1 = c[f.t1] ? 1 : -1, s2 = c[f.t2] ? 1 : -1;
+        const o1x = f.t1 === 0 ? s1 : 0, o1y = f.t1 === 1 ? s1 : 0, o1z = f.t1 === 2 ? s1 : 0;
+        const o2x = f.t2 === 0 ? s2 : 0, o2y = f.t2 === 1 ? s2 : 0, o2z = f.t2 === 2 ? s2 : 0;
+        const a1 = lightAt(ax + o1x, ay + o1y, az + o1z);
+        const a2 = lightAt(ax + o2x, ay + o2y, az + o2z);
+        const ac = lightAt(ax + o1x + o2x, ay + o1y + o2y, az + o1z + o2z);
+        const aoV = (a1 && a2) ? 0 : 3 - (a1 + a2 + ac);
+        const shade = f.shade * lit * (0.62 + 0.38 * aoV / 3);
+        arr.push(x0 + x + c[0], y - YO + c[1], z0 + z + c[2],
+          (tx + f.uv[i][0]) / 16, 1 - (ty + f.uv[i][1]) / 16, shade);
+      }
+    }
+  }
+  const res = {};
+  for (const k in out) if (out[k].length) res[k] = new Float32Array(out[k]);
+  return res;
+}
+
+/* ============================== PLAYER ============================== */
+
+const P_WIDTH = 0.6, P_EYE = 1.62, GRAVITY = 28.0, JUMP = 9.0, WALK = 5.6, SPRINT = 8.5, FLY = 14.0, REACH = 6.0;
+
+function makePlayer(world, x, z) {
+  const p = {
+    world: world, x: x, y: 80, z: z, vx: 0, vy: 0, vz: 0,
+    yaw: 0, pitch: 0, onGround: false, flying: false, inWater: false,
+    health: 10, sx: x, sz: z,
+    spawn: function () {
+      this.y = Math.max(this.world.gen.fieldsAt(Math.floor(this.x), Math.floor(this.z))[1] + 2, 40);
+    },
+    hurt: function (n) {
+      this.health -= n;
+      if (this.health <= 0) {
+        this.health = 10;
+        this.x = this.sx; this.z = this.sz;
+        this.vx = 0; this.vy = 0; this.vz = 0;
+        this.spawn();
+      }
+    },
+    eyePos: function () { return [this.x, this.y + P_EYE, this.z]; },
+    lookDir: function () {
+      const cp = Math.cos(this.pitch);
+      return [Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp];
+    },
+    update: function (dt, keys, sprinting) {
+      dt = Math.min(dt, 0.05);
+      const head = this.world.getBlock(Math.floor(this.x), Math.floor(this.y + P_EYE), Math.floor(this.z));
+      const feet = this.world.getBlock(Math.floor(this.x), Math.floor(this.y + 0.2), Math.floor(this.z));
+      this.inWater = feet === WATER || head === WATER;
+
+      let mx = 0, mz = 0;
+      if (keys.fwd) mz -= 1;
+      if (keys.back) mz += 1;
+      if (keys.left) mx -= 1;
+      if (keys.right) mx += 1;
+      const len = Math.hypot(mx, mz);
+      let wx = 0, wz = 0;
+      if (len > 0) {
+        mx /= len; mz /= len;
+        const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+        wx = mx * c - mz * s;
+        wz = mx * s + mz * c;
+      }
+
+      if (this.flying) {
+        const speed = FLY * (sprinting ? 1.6 : 1);
+        this.vx = wx * speed; this.vz = wz * speed; this.vy = 0;
+        if (keys.up) this.vy = speed;
+        if (keys.down) this.vy = -speed;
+      } else if (this.inWater) {
+        const speed = WALK * 0.6;
+        this.vx = wx * speed; this.vz = wz * speed;
+        this.vy -= GRAVITY * 0.25 * dt;
+        if (keys.up) this.vy = 4.0;
+        this.vy = Math.max(this.vy, -4.0);
+      } else {
+        const speed = sprinting ? SPRINT : WALK;
+        const accel = this.onGround ? 40 : 12;
+        const k = Math.min(accel * dt, 1);
+        this.vx += (wx * speed - this.vx) * k;
+        this.vz += (wz * speed - this.vz) * k;
+        this.vy -= GRAVITY * dt;
+        this.vy = Math.max(this.vy, -60);
+        if (keys.up && this.onGround) this.vy = JUMP;
+      }
+
+      this.moveAxis(this.vx * dt, 0);
+      this.moveAxis(this.vz * dt, 2);
+      const vyBefore = this.vy;
+      const hitY = this.moveAxis(this.vy * dt, 1);
+      if (!this.flying) {
+        this.onGround = hitY === -1;
+        if (hitY !== 0) this.vy = 0;
+        if (hitY === -1 && vyBefore < -13 && !this.inWater) {
+          const dmg = Math.floor((-vyBefore - 12) / 3);
+          if (dmg > 0) this.hurt(dmg);
+        }
+      }
+      if (this.y < -YO - 10) this.spawn();
+    },
+    moveAxis: function (delta, axis) {
+      if (delta === 0) return 0;
+      const pos = [this.x, this.y, this.z];
+      pos[axis] += delta;
+      const hw = P_WIDTH / 2;
+      let hit = 0;
+      const lo0 = Math.floor(pos[0] - hw), hi0 = Math.floor(pos[0] + hw);
+      const lo1 = Math.floor(pos[1]), hi1 = Math.floor(pos[1] + 1.8);
+      const lo2 = Math.floor(pos[2] - hw), hi2 = Math.floor(pos[2] + hw);
+      for (let bx = lo0; bx <= hi0; bx++) {
+        for (let by = lo1; by <= hi1; by++) {
+          for (let bz = lo2; bz <= hi2; bz++) {
+            if (!this.world.isSolid(bx, by, bz)) continue;
+            hit = 1;
+            if (axis === 0) { pos[0] = delta > 0 ? bx - hw - 0.001 : bx + 1 + hw + 0.001; this.vx = 0; }
+            else if (axis === 2) { pos[2] = delta > 0 ? bz - hw - 0.001 : bz + 1 + hw + 0.001; this.vz = 0; }
+            else {
+              if (delta > 0) { pos[1] = by - 1.8 - 0.001; hit = 1; }
+              else { pos[1] = by + 1 + 0.001; hit = -1; }
+              this.vy = 0;
+            }
+            this.x = pos[0]; this.y = pos[1]; this.z = pos[2];
+            return hit;
+          }
+        }
+      }
+      this.x = pos[0]; this.y = pos[1]; this.z = pos[2];
+      return hit;
+    },
+    raycast: function (maxDist) {
+      if (maxDist === undefined) maxDist = REACH;
+      const eye = this.eyePos();
+      const ox = eye[0], oy = eye[1], oz = eye[2];
+      const dir = this.lookDir();
+      const dx = dir[0], dy = dir[1], dz = dir[2];
+      let px = Math.floor(ox), py = Math.floor(oy), pz = Math.floor(oz);
+      const sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1, sz = dz > 0 ? 1 : -1;
+      const tdx = dx !== 0 ? Math.abs(1 / dx) : Infinity;
+      const tdy = dy !== 0 ? Math.abs(1 / dy) : Infinity;
+      const tdz = dz !== 0 ? Math.abs(1 / dz) : Infinity;
+      let tmx = dx !== 0 ? tdx * (dx > 0 ? px + 1 - ox : ox - px) : Infinity;
+      let tmy = dy !== 0 ? tdy * (dy > 0 ? py + 1 - oy : oy - py) : Infinity;
+      let tmz = dz !== 0 ? tdz * (dz > 0 ? pz + 1 - oz : oz - pz) : Infinity;
+      let face = [0, 0, 0], t = 0;
+      while (t <= maxDist) {
+        const b = this.world.getBlock(px, py, pz);
+        if (b !== AIR && b !== WATER) return { pos: [px, py, pz], face: face, block: b, dist: t };
+        if (tmx < tmy && tmx < tmz) { px += sx; t = tmx; tmx += tdx; face = [-sx, 0, 0]; }
+        else if (tmy < tmz) { py += sy; t = tmy; tmy += tdy; face = [0, -sy, 0]; }
+        else { pz += sz; t = tmz; tmz += tdz; face = [0, 0, -sz]; }
+      }
+      return null;
+    },
+  };
+  return p;
+}
+
+/* ============================== MOBS ============================== */
+
+const MOB_TYPES = {
+  pig: { w: 0.9, h: 0.95, speed: 1.6, health: 10, drop: RAW_PORKCHOP, name: "Pig" },
+  sheep: { w: 0.9, h: 1.15, speed: 1.4, health: 8, drop: RAW_MUTTON, name: "Sheep" },
+  cow: { w: 0.9, h: 1.4, speed: 1.3, health: 10, drop: RAW_BEEF, name: "Cow" },
+};
+
+function makeMob(type, x, y, z) {
+  return { type: type, x: x, y: y, z: z, vx: 0, vy: 0, vz: 0,
+    yaw: Math.random() * Math.PI * 2, health: MOB_TYPES[type].health,
+    state: "idle", timer: 1 + Math.random() * 2, onGround: false, dead: false };
+}
+
+function mobAxis(m, world, delta, axis) {
+  if (delta === 0) return 0;
+  const spec = MOB_TYPES[m.type];
+  const hw = spec.w / 2, hgt = spec.h;
+  const pos = [m.x, m.y, m.z];
+  pos[axis] += delta;
+  const lo0 = Math.floor(pos[0] - hw), hi0 = Math.floor(pos[0] + hw);
+  const lo1 = Math.floor(pos[1]), hi1 = Math.floor(pos[1] + hgt);
+  const lo2 = Math.floor(pos[2] - hw), hi2 = Math.floor(pos[2] + hw);
+  for (let bx = lo0; bx <= hi0; bx++) {
+    for (let by = lo1; by <= hi1; by++) {
+      for (let bz = lo2; bz <= hi2; bz++) {
+        if (!world.isSolid(bx, by, bz)) continue;
+        if (axis === 0) { pos[0] = delta > 0 ? bx - hw - 0.001 : bx + 1 + hw + 0.001; m.vx = 0; }
+        else if (axis === 2) { pos[2] = delta > 0 ? bz - hw - 0.001 : bz + 1 + hw + 0.001; m.vz = 0; }
+        else {
+          if (delta > 0) pos[1] = by - hgt - 0.001;
+          else pos[1] = by + 1 + 0.001;
+          m.vy = 0;
+        }
+        m.x = pos[0]; m.y = pos[1]; m.z = pos[2];
+        return delta > 0 ? 1 : -1;
+      }
+    }
+  }
+  m.x = pos[0]; m.y = pos[1]; m.z = pos[2];
+  return 0;
+}
+
+function mobAI(m, world, dt) {
+  const spec = MOB_TYPES[m.type];
+  m.timer -= dt;
+  if (m.timer <= 0) {
+    if (m.state === "walk" || m.state === "panic") { m.state = "idle"; m.timer = 1 + Math.random() * 2.5; }
+    else { m.state = "walk"; m.yaw = Math.random() * Math.PI * 2; m.timer = 2 + Math.random() * 3; }
+  }
+  const head = world.getBlock(Math.floor(m.x), Math.floor(m.y + spec.h * 0.8), Math.floor(m.z));
+  const feet = world.getBlock(Math.floor(m.x), Math.floor(m.y + 0.2), Math.floor(m.z));
+  const inWater = feet === WATER || head === WATER;
+  let sp = 0;
+  if (m.state === "walk" || m.state === "panic") sp = spec.speed * (m.state === "panic" ? 2.2 : 1) * (inWater ? 0.5 : 1);
+  m.vx = Math.sin(m.yaw) * sp;
+  m.vz = -Math.cos(m.yaw) * sp;
+  if (inWater) { m.vy += 20 * dt; if (m.vy > 2.5) m.vy = 2.5; }
+  else { m.vy -= GRAVITY * dt; if (m.vy < -40) m.vy = -40; }
+  const hx = mobAxis(m, world, m.vx * dt, 0);
+  const hz = mobAxis(m, world, m.vz * dt, 2);
+  const hy = mobAxis(m, world, m.vy * dt, 1);
+  m.onGround = hy === -1;
+  if (hy !== 0) m.vy = 0;
+  if ((hx !== 0 || hz !== 0) && m.onGround && m.state !== "idle") {
+    if (Math.random() < 0.5) m.vy = 8.2;
+    else m.yaw += Math.PI * (0.5 + Math.random());
+  }
+  if (m.y < -YO - 10) m.dead = true;
+}
+
+function hurtMob(m, dmg, awayYaw) {
+  m.health -= dmg;
+  m.vy = Math.max(m.vy, 4.5);
+  m.state = "panic";
+  m.timer = 4;
+  m.yaw = awayYaw;
+  return m.health <= 0;
+}
+
+function pickMob(player, mobs) {
+  const eye = player.eyePos(), d = player.lookDir();
+  let best = null;
+  for (let i = 0; i < mobs.length; i++) {
+    const m = mobs[i], spec = MOB_TYPES[m.type];
+    const hw = spec.w / 2;
+    const mins = [m.x - hw, m.y, m.z - hw], maxs = [m.x + hw, m.y + spec.h, m.z + hw];
+    let t0 = 0, t1 = REACH, ok = true;
+    for (let a = 0; a < 3; a++) {
+      const o = eye[a], dd = d[a];
+      if (Math.abs(dd) < 1e-8) { if (o < mins[a] || o > maxs[a]) { ok = false; break; } continue; }
+      let ta = (mins[a] - o) / dd, tb = (maxs[a] - o) / dd;
+      if (ta > tb) { const tt = ta; ta = tb; tb = tt; }
+      if (ta > t0) t0 = ta;
+      if (tb < t1) t1 = tb;
+      if (t0 > t1) { ok = false; break; }
+    }
+    if (ok && t0 >= 0 && t0 <= REACH && (!best || t0 < best.t)) best = { mob: m, t: t0 };
+  }
+  return best;
+}
+
+function tileAll(t) { return { top: t, bottom: t, side: t, front: t, back: t }; }
+function boxTo(arr, x0, y0, z0, x1, y1, z1, tiles) {
+  for (let fi = 0; fi < 6; fi++) {
+    const f = FACES[fi];
+    const tName = fi === 2 ? tiles.top : (fi === 3 ? tiles.bottom : (fi === 4 ? tiles.back : (fi === 5 ? tiles.front : tiles.side)));
+    const tIdx = TILE_INDEX[tName];
+    const tx = tIdx % 16, ty = Math.floor(tIdx / 16);
+    for (let k = 0; k < 6; k++) {
+      const i = TRI[k], c = f.c[i];
+      arr.push(c[0] ? x1 : x0, c[1] ? y1 : y0, c[2] ? z1 : z0,
+        (tx + f.uv[i][0]) / 16, 1 - (ty + f.uv[i][1]) / 16, f.shade);
+    }
+  }
+}
+function mobLegs(arr, xw, zw, h, tile) {
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    boxTo(arr, sx > 0 ? 0.08 : -xw, 0, sz > 0 ? 0.18 : -zw, sx > 0 ? xw : -0.08, h, sz > 0 ? zw : -0.18, tileAll(tile));
+  }
+}
+function buildMobTemplate(type) {
+  const arr = [];
+  if (type === "pig") {
+    mobLegs(arr, 0.3, 0.55, 0.3, "pig_skin");
+    boxTo(arr, -0.35, 0.3, -0.6, 0.35, 0.75, 0.6, tileAll("pig_skin"));
+    boxTo(arr, -0.25, 0.4, -0.95, 0.25, 0.72, -0.55, { top: "pig_skin", bottom: "pig_skin", side: "pig_skin", front: "pig_face", back: "pig_skin" });
+  } else if (type === "sheep") {
+    mobLegs(arr, 0.28, 0.5, 0.45, "sheep_wool");
+    boxTo(arr, -0.4, 0.45, -0.65, 0.4, 1.05, 0.65, tileAll("sheep_wool"));
+    boxTo(arr, -0.2, 0.75, -1.0, 0.2, 1.1, -0.6, { top: "sheep_wool", bottom: "sheep_wool", side: "sheep_wool", front: "sheep_face", back: "sheep_wool" });
+  } else {
+    mobLegs(arr, 0.32, 0.55, 0.55, "cow_hide");
+    boxTo(arr, -0.45, 0.55, -0.7, 0.45, 1.25, 0.7, tileAll("cow_hide"));
+    boxTo(arr, -0.25, 0.9, -1.15, 0.25, 1.4, -0.65, { top: "cow_hide", bottom: "cow_hide", side: "cow_hide", front: "cow_face", back: "cow_hide" });
+  }
+  return new Float32Array(arr);
+}
+
+/* ============================== SELF TEST (node) ============================== */
+
+function selfTest() {
+  const fails = [];
+  function check(name, cond, detail) {
+    console.log("  [" + (cond ? "ok" : "FAIL") + "] " + name + (detail ? " " + detail : ""));
+    if (!cond) fails.push(name);
+  }
+
+  console.log("== worldgen ==");
+  const gen = makeGen(1234);
+  const biomes = {};
+  for (let x = -400; x <= 400; x += 40) for (let z = -400; z <= 400; z += 40) biomes[gen.fieldsAt(x, z)[0]] = 1;
+  check("all 4 biomes reachable", Object.keys(biomes).length === 4, Object.keys(biomes).join(","));
+  const hs = [];
+  for (let x = -960; x <= 960; x += 48) for (let z = -960; z <= 960; z += 48) hs.push(gen.fieldsAt(x, z)[1]);
+  const hMin = Math.min.apply(null, hs), hMax = Math.max.apply(null, hs);
+  check("heights sane", hMin > 2 && hMax < HEIGHT - 10, "min " + hMin + " max " + hMax);
+
+  console.log("== chunk generation ==");
+  const world = makeWorld(1234);
+  let t0 = Date.now();
+  world.getChunk(0, 0);
+  const genMs = Date.now() - t0;
+  check("chunk gen < 500ms", genMs < 500, genMs + "ms");
+  const d = world.getChunk(0, 0).data;
+  let bedrock = 0, grass = 0;
+  for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) {
+    if (d[(x * HEIGHT + 0) * 16 + z] === BEDROCK) bedrock++;
+    for (let y = 0; y < HEIGHT; y++) if (d[(x * HEIGHT + y) * 16 + z] === GRASS) grass++;
+  }
+  check("bedrock floor", bedrock === 256);
+  check("grass surface", grass > 30, grass + " blocks");
+
+  let oakCount = 0, darkCount = 0;
+  for (let cx = -2; cx <= 2; cx++) for (let cz = -2; cz <= 2; cz++) {
+    const cd = world.getChunk(cx, cz).data;
+    for (let i = 0; i < cd.length; i++) {
+      if (cd[i] === OAK_LOG) oakCount++;
+      if (cd[i] === DARK_OAK_LOG) darkCount++;
+    }
+  }
+  check("oak trees exist", oakCount > 0, oakCount + " log blocks");
+  check("dark oak trees exist", darkCount > 0, darkCount + " log blocks");
+
+  const searches = [["Cherry Grove", BIOME_CHERRY, CHERRY_LOG], ["Savanna", BIOME_SAVANNA, ACACIA_LOG]];
+  for (let s = 0; s < searches.length; s++) {
+    const target = searches[s][1], logId = searches[s][2], bname = searches[s][0];
+    let found = null;
+    outer: for (let r = 0; r < 3000; r += 48) {
+      for (let x = -r; x <= r; x += 48) {
+        if (gen.fieldsAt(x, -r)[0] === target) { found = [x >> 4, -r >> 4]; break outer; }
+        if (gen.fieldsAt(x, r)[0] === target) { found = [x >> 4, r >> 4]; break outer; }
+      }
+      for (let z = -r + 48; z <= r; z += 48) {
+        if (gen.fieldsAt(-r, z)[0] === target) { found = [-r >> 4, z >> 4]; break outer; }
+        if (gen.fieldsAt(r, z)[0] === target) { found = [r >> 4, z >> 4]; break outer; }
+      }
+    }
+    if (!found) { check(bname + " found", false); continue; }
+    const w2 = makeWorld(1234);
+    let n = 0;
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const cd = w2.getChunk(found[0] + dx, found[1] + dz).data;
+      for (let i = 0; i < cd.length; i++) if (cd[i] === logId) n++;
+    }
+    check(bname + " has trees", n > 0, "at chunk " + found + ", " + n + " log blocks");
+  }
+
+  console.log("== meshing ==");
+  for (let cx = -1; cx <= 1; cx++) for (let cz = -1; cz <= 1; cz++) world.getChunk(cx, cz);
+  t0 = Date.now();
+  const mesh = buildMesh(world, world.getChunk(0, 0));
+  const meshMs = Date.now() - t0;
+  check("mesh < 200ms", meshMs < 200, meshMs + "ms");
+  check("opaque mesh non-empty", mesh.opaque && mesh.opaque.length > 0 && mesh.opaque.length % 36 === 0,
+    mesh.opaque ? (mesh.opaque.length / 6) + " verts" : "missing");
+  if (mesh.opaque) {
+    let uvsOk = true;
+    for (let i = 0; i < mesh.opaque.length; i += 6) {
+      const u = mesh.opaque[i + 3], v = mesh.opaque[i + 4];
+      if (u < 0 || u > 1 || v < 0 || v > 1) { uvsOk = false; break; }
+    }
+    check("uvs in atlas range", uvsOk);
+  }
+
+  console.log("== physics / raycast ==");
+  const p = makePlayer(world, 8.5, 8.5);
+  p.spawn();
+  const keys = { fwd: false, back: false, left: false, right: false, up: false, down: false };
+  for (let i = 0; i < 400; i++) p.update(1 / 60, keys, false);
+  check("player rests on ground", p.onGround && Math.abs(p.vy) < 0.01, "y=" + p.y.toFixed(2));
+  p.pitch = -1.5;
+  const hit = p.raycast();
+  check("raycast down hits", !!hit && hit.block !== AIR, hit ? BLOCKS[hit.block].name : "none");
+
+  const p2 = makePlayer(world, 8.5, 8.5);
+  p2.spawn();
+  const rest = { fwd: false, back: false, left: false, right: false, up: false, down: false };
+  for (let i = 0; i < 400; i++) p2.update(1 / 60, rest, false);
+  const flat = { fwd: false, back: false, left: false, right: false, up: false, down: false };
+  p2.yaw = Math.PI / 2;
+  const sx0 = p2.x, sz0 = p2.z;
+  flat.fwd = true;
+  for (let i = 0; i < 60; i++) p2.update(1 / 60, flat, false);
+  check("W moves toward look dir", p2.x > sx0 + 1, "dx=" + (p2.x - sx0).toFixed(2));
+  flat.fwd = false;
+  p2.x = sx0; p2.z = sz0;
+  const sx1 = p2.x, sz1 = p2.z;
+  flat.right = true;
+  for (let i = 0; i < 60; i++) p2.update(1 / 60, flat, false);
+  check("D strafes right of look dir", p2.z > sz1 + 1, "dz=" + (p2.z - sz1).toFixed(2));
+
+  console.log("== hardness ==");
+  let hardOk = true;
+  for (const idStr in BLOCKS) {
+    const b = BLOCKS[idStr];
+    if (b.name === "Air" || b.liquid) continue;
+    if (typeof b.hard !== "number" || b.hard <= 0) { hardOk = false; break; }
+  }
+  check("all breakable blocks have hardness", hardOk);
+  check("bedrock unbreakable", BLOCKS[BEDROCK].hard === Infinity);
+  check("stone harder than dirt", BLOCKS[STONE].hard > BLOCKS[DIRT].hard);
+  check("diamond ore hardest ore", BLOCKS[DIAMOND_ORE].hard >= Math.max(BLOCKS[COAL_ORE].hard, BLOCKS[IRON_ORE].hard, BLOCKS[GOLD_ORE].hard));
+
+  console.log("== remesh on edit ==");
+  const w3 = makeWorld(1234);
+  for (let cx = -1; cx <= 1; cx++) for (let cz = -1; cz <= 1; cz++) w3.getChunk(cx, cz);
+  const c0 = w3.getChunk(0, 0);
+  c0.dirty = false; c0.meshes = { fake: 1 };
+  w3.setBlock(0, 40, 0, AIR);
+  check("edit re-dirties already-meshed chunk", c0.dirty === true);
+  check("edge edit re-dirties neighbor", w3.getChunk(-1, 0).dirty === true && w3.getChunk(0, -1).dirty === true);
+
+  console.log("== lighting ==");
+  let minSh = 2, maxSh = -1, inRange = true;
+  const shadeSet = {};
+  for (let cx = -2; cx <= 2; cx++) for (let cz = -2; cz <= 2; cz++) {
+    const m2 = buildMesh(world, world.getChunk(cx, cz));
+    const arr = m2.opaque;
+    for (let i = 5; i < arr.length; i += 6) {
+      const s = arr[i];
+      if (s <= 0.01 || s > 1.001) inRange = false;
+      if (s < minSh) minSh = s;
+      if (s > maxSh) maxSh = s;
+      shadeSet[s.toFixed(3)] = 1;
+    }
+  }
+  check("shades in range", inRange);
+  check("sky shadows darken faces", minSh < 0.55, "min " + minSh.toFixed(3));
+  check("lit faces stay bright", maxSh > 0.99, "max " + maxSh.toFixed(3));
+  check("AO adds corner shading", Object.keys(shadeSet).length > 8, Object.keys(shadeSet).length + " levels");
+
+  console.log("== deepslate / cave entrances ==");
+  let deepCount = 0, stoneCount = 0, deepAbove = 0;
+  {
+    const cd = world.getChunk(0, 0).data;
+    for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let yi = 0; yi < HEIGHT; yi++) {
+      const b = cd[(x * HEIGHT + yi) * 16 + z];
+      if (yi < YO && b === DEEPSLATE) deepCount++;
+      if (yi < YO && yi > 0 && b === STONE) deepAbove++;
+      if (yi >= YO && b === STONE) stoneCount++;
+    }
+  }
+  check("deepslate below y=0", deepCount > 100, deepCount + " blocks");
+  check("no stone below y=0", deepAbove === 0);
+  check("stone above y=0", stoneCount > 100, stoneCount + " blocks");
+  let entranceFound = false, entTried = 0;
+  const wEnt = makeWorld(1234);
+  outer2: for (let x = -600; x <= 600; x += 24) {
+    for (let z = -600; z <= 600; z += 24) {
+      const h = gen.fieldsAt(x, z)[1];
+      if (h <= SEA + 1) continue;
+      if (fbm2(x * 0.02, z * 0.02, 2, 1234 + 999) <= 0.40) continue;
+      entTried++;
+      wEnt.getChunk(x >> 4, z >> 4);
+      if (wEnt.getBlock(x, h, z) === AIR) { entranceFound = true; break outer2; }
+      if (entTried > 60) break outer2;
+    }
+  }
+  check("cave entrance at surface", entranceFound, entTried + " candidates");
+
+  console.log("== crafting ==");
+  const rPlanks = matchRecipe([OAK_LOG], 1);
+  check("log makes 4 planks", !!rPlanks && rPlanks.id === OAK_PLANKS && rPlanks.count === 4);
+  const rSticks = matchRecipe([OAK_PLANKS, null, DARK_OAK_PLANKS, null], 2);
+  check("2 vertical planks make sticks", !!rSticks && rSticks.id === STICK && rSticks.count === 4);
+  check("horizontal planks make nothing", matchRecipe([OAK_PLANKS, CHERRY_PLANKS, null, null], 2) === null);
+  const rTable = matchRecipe([OAK_PLANKS, DARK_OAK_PLANKS, ACACIA_PLANKS, CHERRY_PLANKS], 2);
+  check("2x2 planks make crafting table", !!rTable && rTable.id === CRAFTING_TABLE && rTable.count === 1);
+  const rPick = matchRecipe([DIAMOND_ORE, DIAMOND_ORE, DIAMOND_ORE, null, STICK, null, null, STICK, null], 3);
+  check("diamond pickaxe recipe", !!rPick && ITEMS[rPick.id].kind === "pickaxe" && ITEMS[rPick.id].tier === "diamond");
+  const rAxe = matchRecipe([COBBLESTONE, COBBLESTONE, null, COBBLESTONE, STICK, null, null, STICK, null], 3);
+  check("stone axe recipe", !!rAxe && ITEMS[rAxe.id].kind === "axe" && ITEMS[rAxe.id].tier === "stone");
+  const rAxeM = matchRecipe([COBBLESTONE, COBBLESTONE, null, STICK, COBBLESTONE, null, STICK, null, null], 3);
+  check("mirrored axe recipe", !!rAxeM && ITEMS[rAxeM.id].kind === "axe" && ITEMS[rAxeM.id].tier === "stone");
+  check("single ore crafts nothing", matchRecipe([IRON_ORE], 1) === null);
+  check("empty grid crafts nothing", matchRecipe([null, null, null, null], 2) === null);
+
+  console.log("== tools ==");
+  const kinds = ["pickaxe", "axe", "shovel", "sword"];
+  const tiers = ["wood", "stone", "iron", "gold", "diamond"];
+  let toolsOk = Object.keys(ITEMS).length === 28;
+  for (let k = 0; k < kinds.length && toolsOk; k++) {
+    for (let t = 0; t < tiers.length && toolsOk; t++) {
+      let found = false;
+      for (const idStr in ITEMS) {
+        if (ITEMS[idStr].kind === kinds[k] && ITEMS[idStr].tier === tiers[t]) { found = true; break; }
+      }
+      if (!found) toolsOk = false;
+    }
+  }
+  check("full tool sets (5 tiers x 4 kinds + stick)", toolsOk, Object.keys(ITEMS).length + " items");
+  check("tool speed ordering", TIER_SPEED.wood < TIER_SPEED.stone && TIER_SPEED.stone < TIER_SPEED.iron &&
+    TIER_SPEED.iron < TIER_SPEED.diamond && TIER_SPEED.gold > TIER_SPEED.diamond);
+
+  console.log("== mobs ==");
+  const mt = Object.keys(MOB_TYPES);
+  check("3 mob types", mt.length === 3, mt.join(","));
+  let dropsOk = true;
+  for (let i = 0; i < mt.length; i++) {
+    const it = ITEMS[MOB_TYPES[mt[i]].drop];
+    if (!it || it.kind !== "food") dropsOk = false;
+  }
+  check("mob drops are food items", dropsOk);
+  const wm = makeWorld(1234);
+  for (let cx = -1; cx <= 1; cx++) for (let cz = -1; cz <= 1; cz++) wm.getChunk(cx, cz);
+  const mob = makeMob("pig", 8.5, 80, 8.5);
+  for (let i = 0; i < 400; i++) mobAI(mob, wm, 1 / 60);
+  check("mob rests on ground", mob.onGround && isFinite(mob.y) && Math.abs(mob.vy) < 0.01, "y=" + mob.y.toFixed(2));
+  mob.state = "walk"; mob.timer = 10; mob.yaw = 0;
+  for (let i = 0; i < 120; i++) mobAI(mob, wm, 1 / 60);
+  check("walking mob stays finite", isFinite(mob.x) && isFinite(mob.z) && mob.y > -YO);
+  const mob2 = makeMob("sheep", 8.5, 80, 8.5);
+  check("hurtMob kills", hurtMob(mob2, 999, 0) === true);
+  const mob3 = makeMob("cow", 8.5, 80, 8.5);
+  check("hurtMob panics", hurtMob(mob3, 1, 0) === false && mob3.state === "panic");
+  for (const tp of ["pig", "sheep", "cow"]) {
+    const tpl = buildMobTemplate(tp);
+    let okT = tpl.length > 0 && tpl.length % 6 === 0;
+    for (let i = 0; i < tpl.length && okT; i += 6) {
+      if (!isFinite(tpl[i]) || !isFinite(tpl[i + 1]) || !isFinite(tpl[i + 2])) okT = false;
+    }
+    check("mob model " + tp, okT, (tpl.length / 6) + " verts");
+  }
+
+  console.log("== furnace / food ==");
+  check("smelt map covers meats", SMELT[RAW_PORKCHOP] === COOKED_PORKCHOP && SMELT[RAW_MUTTON] === COOKED_MUTTON && SMELT[RAW_BEEF] === COOKED_BEEF);
+  check("fuel values", FUEL[COAL] > 0 && FUEL[OAK_PLANKS] > 0 && FUEL[OAK_LOG] > 0);
+  check("cooked food better than raw", ITEMS[COOKED_PORKCHOP].food > ITEMS[RAW_PORKCHOP].food && ITEMS[COOKED_BEEF].food > ITEMS[RAW_BEEF].food);
+  const f1 = { input: RAW_PORKCHOP, fuel: COAL, output: null, burn: 0, burnMax: 1, cook: 0 };
+  tickFurnace(f1, 0.5);
+  check("furnace ignites fuel", f1.burn > 0 && f1.fuel === null);
+  for (let i = 0; i < 50; i++) tickFurnace(f1, 0.2);
+  check("porkchop cooks", f1.output === COOKED_PORKCHOP && f1.input === null);
+  const f2 = { input: RAW_BEEF, fuel: null, output: null, burn: 0, burnMax: 1, cook: 0 };
+  for (let i = 0; i < 50; i++) tickFurnace(f2, 0.2);
+  check("no fuel no cooking", f2.output === null && f2.cook === 0);
+  const f3r = matchRecipe([COBBLESTONE, COBBLESTONE, COBBLESTONE, COBBLESTONE, null, COBBLESTONE, COBBLESTONE, COBBLESTONE, COBBLESTONE], 3);
+  check("furnace recipe", !!f3r && f3r.id === FURNACE);
+
+  console.log("== set/get ==");
+  world.setBlock(5, 60, 5, BRICKS);
+  check("set/get roundtrip", world.getBlock(5, 60, 5) === BRICKS);
+
+  console.log("");
+  if (fails.length) { console.log("FAILED: " + fails.join(", ")); if (typeof process !== "undefined") process.exit(1); return; }
+  console.log("ALL CHECKS PASSED");
+}
+
+/* ============================== BROWSER APP ============================== */
+
+function init() {
+  let seed = Math.floor(Math.random() * 100000);
+  const qs = location.search.replace(/^\?/, "").split("&");
+  for (let i = 0; i < qs.length; i++) {
+    const kv = qs[i].split("=");
+    if (kv[0] === "seed" && kv[1] && !isNaN(parseInt(kv[1], 10))) seed = parseInt(kv[1], 10);
+  }
+  const RD = 6;
+  const FOG = [0.62, 0.76, 1.0];
+
+  const canvas = document.getElementById("gl");
+  const hud = document.getElementById("hud");
+  const gl = canvas.getContext("webgl", { antialias: false }) || canvas.getContext("experimental-webgl", { antialias: false });
+  if (!gl) { document.body.textContent = "WebGL not supported"; return; }
+  canvas.addEventListener("webglcontextlost", function (e) {
+    e.preventDefault();
+    if (window.__pycraftErr) window.__pycraftErr("WebGL context was lost - reload the page (Cmd+R).");
+  });
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
+  let TILE_PX = 256;
+  while (TILE_PX > 8 && 16 * TILE_PX > maxTex) TILE_PX = TILE_PX / 2;
+
+  function buildAtlas() {
+    const cv = document.createElement("canvas");
+    cv.width = 16 * TILE_PX; cv.height = 16 * TILE_PX;
+    const ctx = cv.getContext("2d");
+    const TP = TILE_PX;
+
+    function paint(idx, fn) {
+      const img = ctx.createImageData(TP, TP);
+      fn(img.data, mulberry32(2024 + idx));
+      ctx.putImageData(img, (idx % 16) * TP, Math.floor(idx / 16) * TP);
+    }
+    function px(d, x, y, r, g, b, a) {
+      x = x | 0; y = y | 0;
+      if (x < 0 || y < 0 || x >= TP || y >= TP) return;
+      const i = (y * TP + x) * 4;
+      d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = a === undefined ? 255 : a;
+    }
+    function snoise(x, y, sd) {
+      const x0 = Math.floor(x), y0 = Math.floor(y);
+      const fx = x - x0, fy = y - y0;
+      const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+      const a = hash2i(x0, y0, sd), b = hash2i(x0 + 1, y0, sd), c = hash2i(x0, y0 + 1, sd), e = hash2i(x0 + 1, y0 + 1, sd);
+      return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + e * u) * v;
+    }
+
+    function dirtPixels(d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 34, y / 34, 21) * 0.65 + snoise(x / 11, y / 11, 22) * 0.35;
+        const v = (n - 0.5) * 34 + (r() * 2 - 1) * 6;
+        let c = [134 + v, 96 + v * 0.9, 67 + v * 0.8];
+        const s = r();
+        if (s < 0.07) c = [110, 78, 50];
+        else if (s < 0.12) c = [155, 118, 83];
+        px(d, x, y, c[0], c[1], c[2]);
+      }
+    }
+
+    function stonePixels(d, r, sd) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 46, y / 46, sd) * 0.6 + snoise(x / 14, y / 14, sd + 1) * 0.4;
+        const v = (n - 0.5) * 30 + (r() * 2 - 1) * 5;
+        px(d, x, y, 127 + v, 127 + v, 127 + v);
+      }
+    }
+
+    function plankPixels(d, r, base) {
+      const dark = [base[0] * 0.62, base[1] * 0.62, base[2] * 0.62];
+      const rowH = TP / 4;
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const row = Math.floor(y / rowH);
+        const inSeam = (y % rowH) < rowH * 0.09;
+        const seamX = row % 2 === 0 ? TP * 0.31 : TP * 0.72;
+        const inVSeam = Math.abs(x - seamX) < TP * 0.016;
+        const grain = (snoise(x / 60, y / 5, 31 + row) - 0.5) * 22;
+        const streak = snoise(x / 26, y / 2.2, 41 + row) > 0.72 ? -16 : 0;
+        let c;
+        if (inSeam || inVSeam) c = dark;
+        else c = [base[0] + grain + streak, base[1] + grain + streak, base[2] + grain + streak * 0.8];
+        const v = (r() * 2 - 1) * 5;
+        px(d, x, y, c[0] + v, c[1] + v, c[2] + v);
+      }
+    }
+
+    paint(TILE_INDEX.grass_top, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 30, y / 30, 11) * 0.6 + snoise(x / 9, y / 9, 12) * 0.4;
+        const v = (n - 0.5) * 36;
+        let c = [116 + v, 175 + v, 72 + v * 0.5];
+        if (r() < 0.05) c = [96, 150, 58];
+        else if (r() < 0.03) c = [134, 192, 88];
+        px(d, x, y, c[0], c[1], c[2]);
+      }
+    });
+    paint(TILE_INDEX.dirt, dirtPixels);
+    paint(TILE_INDEX.stone, function (d, r) { stonePixels(d, r, 51); });
+    paint(TILE_INDEX.cobblestone, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (r() * 2 - 1) * 7;
+        px(d, x, y, 88 + v, 88 + v, 88 + v);
+      }
+      const cell = TP / 4;
+      for (let cy = 0; cy < 4; cy++) for (let cx = 0; cx < 4; cx++) {
+        const g = 108 + Math.floor(r() * 42);
+        const ix = cx * cell + 5 + Math.floor(r() * 6), iy = cy * cell + 5 + Math.floor(r() * 6);
+        const w = cell - 12 - Math.floor(r() * 8), h = cell - 12 - Math.floor(r() * 8);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const corner = (x < 6 && y < 6) || (x >= w - 6 && y < 6) || (x < 6 && y >= h - 6) || (x >= w - 6 && y >= h - 6);
+          if (corner && (x % 3 === 0) && (y % 3 === 0)) continue;
+          const edge = x < 5 || y < 5 || x >= w - 5 || y >= h - 5;
+          let v = (r() * 2 - 1) * 6;
+          if (x + y < 12) v += 14;
+          if (x + y > w + h - 14) v -= 16;
+          else if (edge) v -= 6;
+          px(d, ix + x, iy + y, g + v, g + v, g + v);
+        }
+      }
+    });
+    paint(TILE_INDEX.sand, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (snoise(x / 28, y / 28, 61) - 0.5) * 16 + (r() * 2 - 1) * 7 + Math.sin(y / 14) * 3;
+        let c = [219 + v, 207 + v, 163 + v * 0.8];
+        if (r() < 0.05) c = [201, 188, 143];
+        px(d, x, y, c[0], c[1], c[2]);
+      }
+    });
+    paint(TILE_INDEX.gravel, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 15, y / 15, 71) * 0.7 + snoise(x / 6, y / 6, 72) * 0.3;
+        let c;
+        if (n > 0.66) c = [162, 154, 150];
+        else if (n > 0.5) c = [136, 126, 126];
+        else if (n > 0.34) c = [117, 108, 105];
+        else c = [94, 86, 84];
+        const v = (r() * 2 - 1) * 6;
+        px(d, x, y, c[0] + v, c[1] + v, c[2] + v);
+      }
+    });
+    paint(TILE_INDEX.bedrock, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 22, y / 22, 81) * 0.7 + snoise(x / 8, y / 8, 82) * 0.3;
+        let g = n > 0.62 ? 105 : (n > 0.45 ? 78 : (n > 0.28 ? 55 : 38));
+        g += (r() * 2 - 1) * 6;
+        px(d, x, y, g, g, g);
+      }
+    });
+
+    paint(TILE_INDEX.grass_side, function (d, r) {
+      dirtPixels(d, r);
+      for (let x = 0; x < TP; x++) {
+        const depth = TP * 0.22 + snoise(x / 9, 0, 91) * TP * 0.16 + r() * TP * 0.05;
+        for (let y = 0; y < depth; y++) {
+          const n = snoise(x / 12, y / 12, 92);
+          const v = (n - 0.5) * 30 + (r() * 2 - 1) * 8;
+          px(d, x, y, 110 + v, 172 + v, 70 + v * 0.5);
+        }
+      }
+    });
+
+    function bark(name, light, dark, lenticel) {
+      paint(TILE_INDEX[name], function (d, r) {
+        const sd = TILE_INDEX[name] * 3 + 5;
+        for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+          const wob = Math.sin(y / 34 + snoise(x / 20, y / 20, sd) * 4) * 5;
+          const t = snoise((x + wob) / 11, y / 110, sd + 1);
+          const base = t > 0.52 ? dark : light;
+          const v = (r() * 2 - 1) * 6 + (snoise(x / 8, y / 8, sd + 2) - 0.5) * 14;
+          px(d, x, y, base[0] + v, base[1] + v, base[2] + v);
+        }
+        if (lenticel) for (let i = 0; i < 10; i++) {
+          const y = Math.floor(r() * (TP - 8)), x = Math.floor(r() * (TP - 40)), ln = 20 + Math.floor(r() * 30);
+          for (let k = 0; k < ln; k++) {
+            const v = (r() * 2 - 1) * 8;
+            px(d, x + k, y + (r() < 0.2 ? 1 : 0), lenticel[0] + v, lenticel[1] + v, lenticel[2] + v);
+          }
+        }
+      });
+    }
+    bark("oak_log", [109, 85, 50], [85, 66, 40]);
+    bark("dark_oak_log", [56, 44, 26], [38, 30, 18]);
+    bark("acacia_log", [108, 100, 90], [82, 76, 68]);
+    bark("cherry_log", [52, 40, 50], [38, 30, 38], [226, 158, 170]);
+
+    function logTop(name, light, dark, barkCol) {
+      paint(TILE_INDEX[name], function (d, r) {
+        const c = TP / 2 - 0.5;
+        for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+          const m = Math.max(Math.abs(x - c), Math.abs(y - c));
+          let base;
+          if (m > TP * 0.44) base = barkCol;
+          else base = Math.floor(m / (TP / 14)) % 2 === 0 ? light : dark;
+          const v = (r() * 2 - 1) * 6 + (snoise(x / 10, y / 10, 5) - 0.5) * 10;
+          px(d, x, y, base[0] + v, base[1] + v, base[2] + v);
+        }
+      });
+    }
+    logTop("oak_log_top", [152, 123, 73], [109, 85, 50], [85, 66, 40]);
+    logTop("dark_oak_log_top", [98, 74, 45], [60, 47, 28], [38, 30, 18]);
+    logTop("acacia_log_top", [184, 113, 66], [148, 88, 50], [82, 76, 68]);
+    logTop("cherry_log_top", [226, 183, 190], [168, 120, 130], [52, 40, 50]);
+
+    paint(TILE_INDEX.oak_planks, function (d, r) { plankPixels(d, r, [162, 131, 79]); });
+    paint(TILE_INDEX.dark_oak_planks, function (d, r) { plankPixels(d, r, [68, 48, 28]); });
+    paint(TILE_INDEX.acacia_planks, function (d, r) { plankPixels(d, r, [168, 90, 50]); });
+    paint(TILE_INDEX.cherry_planks, function (d, r) { plankPixels(d, r, [222, 178, 186]); });
+
+    function leaves(name, base, highlight, flower) {
+      paint(TILE_INDEX[name], function (d, r) {
+        for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+          const n = snoise(x / 18, y / 18, 7) * 0.6 + snoise(x / 7, y / 7, 8) * 0.4;
+          const v = (n - 0.5) * 44;
+          let c = [base[0] + v, base[1] + v, base[2] + v];
+          if (highlight && r() < 0.16) c = highlight;
+          if (flower && r() < 0.045) c = flower;
+          px(d, x, y, c[0], c[1], c[2], r() < 0.12 ? 0 : 255);
+        }
+      });
+    }
+    leaves("oak_leaves", [60, 110, 38], [84, 138, 52]);
+    leaves("dark_oak_leaves", [42, 82, 28], [58, 104, 38]);
+    leaves("acacia_leaves", [102, 124, 46], [126, 148, 58]);
+    leaves("cherry_leaves", [233, 158, 174], [246, 190, 202], [248, 238, 244]);
+
+    paint(TILE_INDEX.water, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const ax = x / TP * Math.PI * 2, ay = y / TP * Math.PI * 2;
+        const wave = Math.sin(ax * 2 + Math.sin(ay * 3) * 0.8) * 0.6 + Math.sin(ay * 2 + Math.sin(ax * 3) * 0.6) * 0.4;
+        const v = wave * 14 + (r() * 2 - 1) * 5;
+        px(d, x, y, 56 + v, 110 + v, 226 + v, 178);
+      }
+    });
+
+    paint(TILE_INDEX.glass, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) px(d, x, y, 0, 0, 0, 0);
+      for (let i = 0; i < TP; i++) for (let k = 0; k < 10; k++) {
+        px(d, i, k, 165, 189, 199); px(d, i, TP - 1 - k, 165, 189, 199);
+        px(d, k, i, 165, 189, 199); px(d, TP - 1 - k, i, 165, 189, 199);
+      }
+      for (let i = 0; i < TP * 0.5; i++) {
+        const x = TP * 0.68 - i, y = TP * 0.12 + i * 1.6;
+        px(d, x, y, 222, 236, 240, 200); px(d, x + 1, y, 222, 236, 240, 140); px(d, x, y + 1, 222, 236, 240, 140);
+      }
+      for (let i = 0; i < TP * 0.3; i++) {
+        const x = TP * 0.4 - i, y = TP * 0.5 + i * 1.6;
+        px(d, x, y, 222, 236, 240, 120);
+      }
+    });
+
+    paint(TILE_INDEX.bricks, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (r() * 2 - 1) * 8;
+        px(d, x, y, 144 + v, 138 + v, 132 + v);
+      }
+      const bh = TP / 4, mw = TP / 26;
+      for (let row = 0; row < 4; row++) {
+        const off = row % 2 === 0 ? 0 : TP / 4;
+        for (let bi = -1; bi <= 1; bi++) {
+          const bx = bi * TP / 2 + off;
+          const c = [150 + (r() * 2 - 1) * 12, 84 + (r() * 2 - 1) * 12, 66 + (r() * 2 - 1) * 12];
+          for (let y = row * bh + mw; y < (row + 1) * bh - mw * 0.5; y++)
+            for (let x = Math.max(0, bx + mw); x < Math.min(TP, bx + TP / 2 - mw); x++) {
+              const v = (r() * 2 - 1) * 9;
+              px(d, x, y, c[0] + v, c[1] + v, c[2] + v);
+            }
+        }
+      }
+    });
+
+    function sandstone(name, top, bottom) {
+      paint(TILE_INDEX[name], function (d, r) {
+        for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+          const v = (snoise(x / 24, y / 24, 61) - 0.5) * 12 + (r() * 2 - 1) * 5;
+          px(d, x, y, 222 + v, 210 + v, 166 + v);
+        }
+        if (top) {
+          for (let i = 0; i < TP; i++) {
+            for (let k = 0; k < 10; k++) px(d, i, k, 234, 222, 178);
+            for (let k = 0; k < 6; k++) px(d, i, TP - 1 - k, 210, 198, 152);
+          }
+        } else if (bottom) {
+          for (let i = 0; i < TP; i++) for (let k = 0; k < 10; k++) px(d, i, TP - 1 - k, 200, 188, 144);
+        } else {
+          for (const yy of [TP * 0.08, TP * 0.92]) for (let x = 0; x < TP; x++) for (let k = 0; k < 6; k++) px(d, x, yy + k, 204, 192, 148);
+          for (let band = 1; band < 4; band++) {
+            const yb = band * TP / 4 + Math.floor(r() * 8);
+            for (let x = 0; x < TP; x++) {
+              if (r() < 0.7) px(d, x, yb, 208, 195, 150);
+              if (r() < 0.4) px(d, x, yb + 1, 214, 202, 158);
+            }
+          }
+        }
+      });
+    }
+    sandstone("sandstone_top", true, false);
+    sandstone("sandstone", false, false);
+    sandstone("sandstone_bottom", false, true);
+
+    function ore(name, color, hi, lo) {
+      paint(TILE_INDEX[name], function (d, r) {
+        stonePixels(d, r, 51);
+        for (let i = 0; i < 5; i++) {
+          const cy = TP * 0.15 + r() * TP * 0.7, cx = TP * 0.15 + r() * TP * 0.7;
+          const rad = TP * (0.06 + r() * 0.05);
+          for (let dy = -rad - 2; dy <= rad + 2; dy++) for (let dx = -rad - 2; dx <= rad + 2; dx++) {
+            const dist = (Math.abs(dx) + Math.abs(dy)) / (rad * 1.4) + (r() - 0.5) * 0.4;
+            if (dist > 1) continue;
+            const shade = dx + dy < -rad * 0.4 ? hi : (dx + dy > rad * 0.4 ? lo : color);
+            const v = (r() * 2 - 1) * 8;
+            px(d, cx + dx, cy + dy, shade[0] + v, shade[1] + v, shade[2] + v);
+          }
+        }
+      });
+    }
+    ore("coal_ore", [46, 46, 46], [66, 66, 66], [28, 28, 28]);
+    ore("iron_ore", [206, 166, 140], [228, 196, 172], [168, 128, 100]);
+    ore("gold_ore", [250, 222, 80], [252, 240, 150], [200, 170, 40]);
+    ore("diamond_ore", [98, 231, 240], [190, 250, 252], [60, 180, 200]);
+
+    paint(TILE_INDEX.deepslate, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const t = snoise(x / 7 + Math.floor(y / 90) * 0.3, y / 70, 3);
+        const v = (snoise(x / 30, y / 30, 4) - 0.5) * 14 + (r() * 2 - 1) * 5;
+        const c = t < 0.36 ? [56 + v, 56 + v, 62 + v] : [72 + v, 72 + v, 78 + v];
+        px(d, x, y, c[0], c[1], c[2]);
+      }
+    });
+
+    paint(TILE_INDEX.crafting_top, function (d, r) {
+      plankPixels(d, r, [168, 136, 82]);
+      const g = [92, 70, 40];
+      for (let i = 0; i < TP; i++) for (let k = 0; k < 10; k++) {
+        px(d, i, k, g[0], g[1], g[2]); px(d, i, TP - 1 - k, g[0], g[1], g[2]);
+        px(d, k, i, g[0], g[1], g[2]); px(d, TP - 1 - k, i, g[0], g[1], g[2]);
+      }
+      for (let li = 1; li <= 2; li++) {
+        const p = Math.floor(TP * li / 3);
+        for (let k = -3; k <= 3; k++)
+          for (let i = 10; i < TP - 10; i++) { px(d, i, p + k, g[0], g[1], g[2]); px(d, p + k, i, g[0], g[1], g[2]); }
+      }
+    });
+
+    paint(TILE_INDEX.crafting_side, function (d, r) {
+      plankPixels(d, r, [162, 131, 79]);
+      for (let i = 0; i < TP; i++) for (let k = 0; k < 12; k++) px(d, i, k, 104, 82, 48);
+      for (let y = TP * 0.42; y < TP * 0.62; y++) for (let x = TP * 0.14; x < TP * 0.44; x++) {
+        const v = (r() * 2 - 1) * 8;
+        px(d, x, y, 150 + v, 150 + v, 156 + v);
+      }
+      for (let x = TP * 0.14; x < TP * 0.44; x += 8)
+        for (let y = TP * 0.62; y < TP * 0.66; y++) px(d, x + (y - TP * 0.62) * 1.5, y, 120, 120, 126);
+      for (let y = TP * 0.46; y < TP * 0.58; y++) for (let x = TP * 0.40; x < TP * 0.50; x++) px(d, x, y, 104, 78, 47);
+      for (let y = TP * 0.40; y < TP * 0.52; y++) for (let x = TP * 0.62; x < TP * 0.82; x++) {
+        const v = (r() * 2 - 1) * 8;
+        px(d, x, y, 120 + v, 120 + v, 126 + v);
+      }
+      for (let y = TP * 0.52; y < TP * 0.72; y++) for (let x = TP * 0.69; x < TP * 0.75; x++) px(d, x, y, 104, 78, 47);
+    });
+
+    paint(TILE_INDEX.furnace_top, function (d, r) {
+      stonePixels(d, r, 91);
+      for (let i = 0; i < TP; i++) for (let k = 0; k < TP * 0.05; k++) {
+        px(d, i, k, 88, 88, 90); px(d, i, TP - 1 - k, 88, 88, 90);
+        px(d, k, i, 88, 88, 90); px(d, TP - 1 - k, i, 88, 88, 90);
+      }
+    });
+
+    paint(TILE_INDEX.furnace_side, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 40, y / 40, 95) * 0.6 + snoise(x / 12, y / 12, 96) * 0.4;
+        const v = (n - 0.5) * 24 + (r() * 2 - 1) * 5;
+        px(d, x, y, 102 + v, 102 + v, 104 + v);
+      }
+    });
+
+    paint(TILE_INDEX.furnace_front, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 40, y / 40, 95) * 0.6 + snoise(x / 12, y / 12, 96) * 0.4;
+        const v = (n - 0.5) * 24 + (r() * 2 - 1) * 5;
+        px(d, x, y, 102 + v, 102 + v, 104 + v);
+      }
+      for (let y = TP * 0.42; y < TP * 0.86; y++) for (let x = TP * 0.22; x < TP * 0.78; x++) {
+        const dark = y > TP * 0.46 && y < TP * 0.82 && x > TP * 0.26 && x < TP * 0.74;
+        const v = (r() * 2 - 1) * 6;
+        if (dark) px(d, x, y, 28 + v, 26 + v, 26 + v);
+        else px(d, x, y, 72 + v, 72 + v, 74 + v);
+      }
+    });
+
+    paint(TILE_INDEX.pig_skin, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (snoise(x / 30, y / 30, 101) - 0.5) * 18 + (r() * 2 - 1) * 5;
+        px(d, x, y, 238 + v * 0.6, 164 + v, 155 + v);
+      }
+    });
+
+    paint(TILE_INDEX.pig_face, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const v = (snoise(x / 30, y / 30, 101) - 0.5) * 18 + (r() * 2 - 1) * 5;
+        px(d, x, y, 238 + v * 0.6, 164 + v, 155 + v);
+      }
+      for (let y = TP * 0.24; y < TP * 0.4; y++) {
+        for (let x = TP * 0.13; x < TP * 0.26; x++) px(d, x, y, 26, 26, 32);
+        for (let x = TP * 0.74; x < TP * 0.87; x++) px(d, x, y, 26, 26, 32);
+      }
+      for (let y = TP * 0.48; y < TP * 0.74; y++) for (let x = TP * 0.3; x < TP * 0.7; x++) {
+        const v = (r() * 2 - 1) * 6;
+        px(d, x, y, 250, 192 + v, 202 + v);
+      }
+      for (let y = TP * 0.54; y < TP * 0.68; y++) {
+        for (let x = TP * 0.38; x < TP * 0.44; x++) px(d, x, y, 122, 54, 62);
+        for (let x = TP * 0.56; x < TP * 0.62; x++) px(d, x, y, 122, 54, 62);
+      }
+    });
+
+    paint(TILE_INDEX.sheep_wool, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 16, y / 16, 111) * 0.6 + snoise(x / 6, y / 6, 112) * 0.4;
+        const g = 226 + (n - 0.5) * 44 + (r() * 2 - 1) * 6;
+        px(d, x, y, g, g, g - 6);
+      }
+    });
+
+    paint(TILE_INDEX.sheep_face, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        let cr, cg, cb;
+        if (y < TP * 0.3) {
+          const n = snoise(x / 16, y / 16, 111) * 0.6 + snoise(x / 6, y / 6, 112) * 0.4;
+          const g = 226 + (n - 0.5) * 40 + (r() * 2 - 1) * 5;
+          cr = g; cg = g; cb = g - 6;
+        } else {
+          const v = (snoise(x / 20, y / 20, 113) - 0.5) * 16 + (r() * 2 - 1) * 5;
+          cr = 224 + v; cg = 210 + v; cb = 200 + v;
+        }
+        px(d, x, y, cr, cg, cb);
+      }
+      for (let y = TP * 0.42; y < TP * 0.56; y++) {
+        for (let x = TP * 0.16; x < TP * 0.3; x++) px(d, x, y, 30, 30, 36);
+        for (let x = TP * 0.7; x < TP * 0.84; x++) px(d, x, y, 30, 30, 36);
+      }
+      for (let y = TP * 0.8; y < TP * 0.92; y++) for (let x = TP * 0.42; x < TP * 0.58; x++) px(d, x, y, 208, 170, 170);
+    });
+
+    paint(TILE_INDEX.cow_hide, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 26, y / 26, 121) * 0.7 + snoise(x / 9, y / 9, 122) * 0.3;
+        const v = (r() * 2 - 1) * 6;
+        if (n > 0.64) px(d, x, y, 224 + v, 220 + v, 210 + v);
+        else px(d, x, y, 80 + v, 58 + v, 42 + v);
+      }
+    });
+
+    paint(TILE_INDEX.cow_face, function (d, r) {
+      for (let y = 0; y < TP; y++) for (let x = 0; x < TP; x++) {
+        const n = snoise(x / 26, y / 26, 121) * 0.7 + snoise(x / 9, y / 9, 122) * 0.3;
+        const v = (r() * 2 - 1) * 6;
+        let cr, cg, cb;
+        if (y > TP * 0.72) { cr = 216 + v; cg = 198 + v; cb = 188 + v; }
+        else if (Math.abs(x - TP * 0.5) < TP * 0.1 && y > TP * 0.12) { cr = 228 + v; cg = 224 + v; cb = 214 + v; }
+        else if (n > 0.7) { cr = 224 + v; cg = 220 + v; cb = 210 + v; }
+        else { cr = 80 + v; cg = 58 + v; cb = 42 + v; }
+        px(d, x, y, cr, cg, cb);
+      }
+      for (let y = TP * 0.3; y < TP * 0.44; y++) {
+        for (let x = TP * 0.12; x < TP * 0.26; x++) px(d, x, y, 26, 26, 30);
+        for (let x = TP * 0.74; x < TP * 0.88; x++) px(d, x, y, 26, 26, 30);
+      }
+      for (let y = TP * 0.8; y < TP * 0.9; y++) {
+        for (let x = TP * 0.36; x < TP * 0.42; x++) px(d, x, y, 152, 112, 112);
+        for (let x = TP * 0.58; x < TP * 0.64; x++) px(d, x, y, 152, 112, 112);
+      }
+    });
+
+    return cv;
+  }
+  const atlasCanvas = buildAtlas();
+
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlasCanvas);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  const VS = [
+    "precision highp float;",
+    "attribute vec3 a_pos; attribute vec2 a_uv; attribute float a_shade;",
+    "uniform mat4 u_mvp; uniform mediump vec3 u_cam;",
+    "varying mediump vec2 v_uv; varying mediump float v_shade; varying mediump float v_dist; varying mediump vec3 v_world;",
+    "void main() {",
+    "  gl_Position = u_mvp * vec4(a_pos, 1.0);",
+    "  v_uv = a_uv; v_shade = a_shade; v_world = a_pos;",
+    "  v_dist = distance(a_pos, u_cam);",
+    "}",
+  ].join("\n");
+  const FS = [
+    "precision mediump float;",
+    "varying mediump vec2 v_uv; varying mediump float v_shade; varying mediump float v_dist; varying mediump vec3 v_world;",
+    "uniform sampler2D u_tex; uniform mediump vec3 u_fogColor; uniform mediump vec3 u_cam;",
+    "uniform mediump float u_fogStart; uniform mediump float u_fogEnd; uniform mediump float u_alpha;",
+    "uniform mediump float u_time; uniform mediump float u_wave;",
+    "void main() {",
+    "  float reflectAmt = 0.0;",
+    "  float spec = 0.0;",
+    "  float ripple = 0.0;",
+    "  if (u_wave > 0.5) {",
+    "    float ph = v_world.x * 0.9 + v_world.z * 0.7 + u_time * 1.6;",
+    "    ripple = (sin(ph) + sin(ph * 0.6 + 1.7)) * 0.5;",
+    "    vec3 viewDir = normalize(v_world - u_cam);",
+    "    float topness = smoothstep(0.93, 1.0, v_shade);",
+    "    float fres = pow(1.0 - clamp(-viewDir.y, 0.0, 1.0), 2.0);",
+    "    reflectAmt = topness * (0.25 + 0.55 * fres);",
+    "    vec3 n = normalize(vec3(sin(ph) * 0.08, 1.0, cos(ph * 0.8) * 0.08));",
+    "    vec3 sunDir = normalize(vec3(0.4, 0.85, 0.25));",
+    "    vec3 h = normalize(sunDir - viewDir);",
+    "    spec = pow(max(dot(n, h), 0.0), 90.0) * topness * 0.9;",
+    "  }",
+    "  vec4 c = texture2D(u_tex, v_uv);",
+    "  if (c.a < 0.1) discard;",
+    "  c.rgb *= v_shade * (1.0 + ripple * 0.1);",
+    "  c.rgb = mix(c.rgb, u_fogColor, clamp(reflectAmt, 0.0, 0.85));",
+    "  c.rgb += vec3(1.0, 0.98, 0.9) * spec;",
+    "  float f = clamp((v_dist - u_fogStart) / (u_fogEnd - u_fogStart), 0.0, 1.0);",
+    "  gl_FragColor = vec4(mix(c.rgb, u_fogColor, f), c.a * u_alpha);",
+    "}",
+  ].join("\n");
+  const FS_SIMPLE = [
+    "precision mediump float;",
+    "varying mediump vec2 v_uv; varying mediump float v_shade; varying mediump float v_dist;",
+    "uniform sampler2D u_tex; uniform mediump vec3 u_fogColor;",
+    "uniform mediump float u_fogStart; uniform mediump float u_fogEnd; uniform mediump float u_alpha;",
+    "void main() {",
+    "  vec4 c = texture2D(u_tex, v_uv);",
+    "  if (c.a < 0.1) discard;",
+    "  c.rgb *= v_shade;",
+    "  float f = clamp((v_dist - u_fogStart) / (u_fogEnd - u_fogStart), 0.0, 1.0);",
+    "  gl_FragColor = vec4(mix(c.rgb, u_fogColor, f), c.a * u_alpha);",
+    "}",
+  ].join("\n");
+
+  function makeShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error("compile: " + (gl.getShaderInfoLog(s) || "(no log)"));
+    return s;
+  }
+  function buildProgram(vsSrc, fsSrc) {
+    const pr = gl.createProgram();
+    const vs = makeShader(gl.VERTEX_SHADER, vsSrc);
+    const fs = makeShader(gl.FRAGMENT_SHADER, fsSrc);
+    gl.attachShader(pr, vs);
+    gl.attachShader(pr, fs);
+    gl.linkProgram(pr);
+    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) gl.linkProgram(pr);
+    const ok = gl.getProgramParameter(pr, gl.LINK_STATUS);
+    const log = "link: " + (gl.getProgramInfoLog(pr) || "(empty)") +
+      " | vs: " + (gl.getShaderInfoLog(vs) || "(empty)") +
+      " | fs: " + (gl.getShaderInfoLog(fs) || "(empty)") +
+      " | glError: " + gl.getError();
+    gl.deleteShader(vs); gl.deleteShader(fs);
+    if (!ok) throw new Error(log);
+    return pr;
+  }
+  let prog;
+  try {
+    prog = buildProgram(VS, FS);
+  } catch (e) {
+    prog = buildProgram(VS, FS_SIMPLE);
+    if (window.__pycraftErr) {
+      window.__pycraftErr("Water effects disabled (shader not supported here) - game still runs.\n" + String(e.message || e));
+      setTimeout(function () {
+        const b = document.querySelector("div");
+        if (b && b.textContent && b.textContent.indexOf("Water effects disabled") === 0) b.remove();
+      }, 12000);
+    }
+  }
+  gl.useProgram(prog);
+
+  const loc = {
+    a_pos: gl.getAttribLocation(prog, "a_pos"),
+    a_uv: gl.getAttribLocation(prog, "a_uv"),
+    a_shade: gl.getAttribLocation(prog, "a_shade"),
+    u_mvp: gl.getUniformLocation(prog, "u_mvp"),
+    u_cam: gl.getUniformLocation(prog, "u_cam"),
+    u_fogColor: gl.getUniformLocation(prog, "u_fogColor"),
+    u_fogStart: gl.getUniformLocation(prog, "u_fogStart"),
+    u_fogEnd: gl.getUniformLocation(prog, "u_fogEnd"),
+    u_alpha: gl.getUniformLocation(prog, "u_alpha"),
+    u_tex: gl.getUniformLocation(prog, "u_tex"),
+    u_time: gl.getUniformLocation(prog, "u_time"),
+    u_wave: gl.getUniformLocation(prog, "u_wave"),
+  };
+  gl.uniform1i(loc.u_tex, 0);
+  gl.enable(gl.DEPTH_TEST);
+
+  const BLOOM_THRESHOLD = 0.82, BLOOM_STRENGTH = 0.9;
+  const QUAD = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
+  const quadBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, QUAD, gl.STATIC_DRAW);
+
+  const POST_VS = [
+    "precision highp float;",
+    "attribute vec2 a_p;",
+    "varying mediump vec2 v_uv;",
+    "void main() {",
+    "  v_uv = a_p * 0.5 + 0.5;",
+    "  gl_Position = vec4(a_p, 0.0, 1.0);",
+    "}",
+  ].join("\n");
+  const FS_BRIGHT = [
+    "precision mediump float;",
+    "varying mediump vec2 v_uv;",
+    "uniform sampler2D u_tex; uniform mediump vec2 u_dir; uniform mediump float u_threshold;",
+    "void main() {",
+    "  vec3 s = texture2D(u_tex, v_uv).rgb * 0.227027;",
+    "  s += (texture2D(u_tex, v_uv + u_dir * 1.3846).rgb + texture2D(u_tex, v_uv - u_dir * 1.3846).rgb) * 0.3162162;",
+    "  s += (texture2D(u_tex, v_uv + u_dir * 3.2308).rgb + texture2D(u_tex, v_uv - u_dir * 3.2308).rgb) * 0.0702703;",
+    "  float m = max(s.r, max(s.g, s.b));",
+    "  float k = smoothstep(u_threshold, u_threshold + 0.2, m);",
+    "  gl_FragColor = vec4(s * k, 1.0);",
+    "}",
+  ].join("\n");
+  const FS_BLUR = [
+    "precision mediump float;",
+    "varying mediump vec2 v_uv;",
+    "uniform sampler2D u_tex; uniform mediump vec2 u_dir;",
+    "void main() {",
+    "  vec3 s = texture2D(u_tex, v_uv).rgb * 0.227027;",
+    "  s += (texture2D(u_tex, v_uv + u_dir * 1.3846).rgb + texture2D(u_tex, v_uv - u_dir * 1.3846).rgb) * 0.3162162;",
+    "  s += (texture2D(u_tex, v_uv + u_dir * 3.2308).rgb + texture2D(u_tex, v_uv - u_dir * 3.2308).rgb) * 0.0702703;",
+    "  gl_FragColor = vec4(s, 1.0);",
+    "}",
+  ].join("\n");
+  const FS_COMP = [
+    "precision mediump float;",
+    "varying mediump vec2 v_uv;",
+    "uniform sampler2D u_scene; uniform sampler2D u_bloom; uniform mediump float u_strength;",
+    "void main() {",
+    "  vec3 c = texture2D(u_scene, v_uv).rgb;",
+    "  c += texture2D(u_bloom, v_uv).rgb * u_strength;",
+    "  gl_FragColor = vec4(c, 1.0);",
+    "}",
+  ].join("\n");
+
+  const brightProg = buildProgram(POST_VS, FS_BRIGHT);
+  const blurProg = buildProgram(POST_VS, FS_BLUR);
+  const compProg = buildProgram(POST_VS, FS_COMP);
+  const pBright = {
+    a_p: gl.getAttribLocation(brightProg, "a_p"),
+    u_tex: gl.getUniformLocation(brightProg, "u_tex"),
+    u_dir: gl.getUniformLocation(brightProg, "u_dir"),
+    u_threshold: gl.getUniformLocation(brightProg, "u_threshold"),
+  };
+  const pBlur = {
+    a_p: gl.getAttribLocation(blurProg, "a_p"),
+    u_tex: gl.getUniformLocation(blurProg, "u_tex"),
+    u_dir: gl.getUniformLocation(blurProg, "u_dir"),
+  };
+  const pComp = {
+    a_p: gl.getAttribLocation(compProg, "a_p"),
+    u_scene: gl.getUniformLocation(compProg, "u_scene"),
+    u_bloom: gl.getUniformLocation(compProg, "u_bloom"),
+    u_strength: gl.getUniformLocation(compProg, "u_strength"),
+  };
+
+  const SHADOW_VS = [
+    "precision highp float;",
+    "attribute vec3 a_pos;",
+    "uniform mat4 u_mvp;",
+    "void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); }",
+  ].join("\n");
+  const FS_SHADOW = [
+    "precision mediump float;",
+    "uniform mediump float u_alpha;",
+    "void main() { gl_FragColor = vec4(0.0, 0.0, 0.0, u_alpha); }",
+  ].join("\n");
+  let shadowProg = null, sLoc = null;
+  try {
+    shadowProg = buildProgram(SHADOW_VS, FS_SHADOW);
+    sLoc = {
+      a_pos: gl.getAttribLocation(shadowProg, "a_pos"),
+      u_mvp: gl.getUniformLocation(shadowProg, "u_mvp"),
+      u_alpha: gl.getUniformLocation(shadowProg, "u_alpha"),
+    };
+  } catch (e) { shadowProg = null; }
+  const shadowBuf = gl.createBuffer();
+
+  let targets = null;
+  function delTarget(t) {
+    if (!t) return;
+    gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex);
+    if (t.rb) gl.deleteRenderbuffer(t.rb);
+  }
+  function makeTargets() {
+    if (targets) { delTarget(targets.scene); delTarget(targets.bloomA); delTarget(targets.bloomB); targets = null; }
+    function mk(w, h, depth) {
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      let rb = null;
+      if (depth) {
+        rb = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+      }
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      return { fbo: fbo, tex: t, rb: rb, ok: ok };
+    }
+    const w = Math.max(1, canvas.width), h = Math.max(1, canvas.height);
+    const scene = mk(w, h, true);
+    const bA = mk(Math.max(1, w >> 1), Math.max(1, h >> 1), false);
+    const bB = mk(Math.max(1, w >> 1), Math.max(1, h >> 1), false);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (scene.ok && bA.ok && bB.ok) targets = { scene: scene, bloomA: bA, bloomB: bB };
+  }
+  makeTargets();
+
+  function drawBloom() {
+    const bw = Math.max(1, canvas.width >> 1), bh = Math.max(1, canvas.height >> 1);
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    gl.enableVertexAttribArray(pBright.a_p);
+    gl.vertexAttribPointer(pBright.a_p, 2, gl.FLOAT, false, 0, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targets.bloomA.fbo);
+    gl.viewport(0, 0, bw, bh);
+    gl.useProgram(brightProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, targets.scene.tex);
+    gl.uniform1i(pBright.u_tex, 0);
+    gl.uniform2f(pBright.u_dir, 1 / bw, 0);
+    gl.uniform1f(pBright.u_threshold, BLOOM_THRESHOLD);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targets.bloomB.fbo);
+    gl.useProgram(blurProg);
+    gl.bindTexture(gl.TEXTURE_2D, targets.bloomA.tex);
+    gl.uniform1i(pBlur.u_tex, 0);
+    gl.uniform2f(pBlur.u_dir, 0, 1 / bh);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(compProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, targets.scene.tex);
+    gl.uniform1i(pComp.u_scene, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, targets.bloomB.tex);
+    gl.uniform1i(pComp.u_bloom, 1);
+    gl.uniform1f(pComp.u_strength, BLOOM_STRENGTH);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.enable(gl.DEPTH_TEST);
+  }
+
+  function uploadMesh(chunk, mesh) {
+    if (chunk.meshes) for (const k in chunk.meshes) gl.deleteBuffer(chunk.meshes[k].buf);
+    chunk.meshes = {};
+    for (const k in mesh) {
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, mesh[k], gl.STATIC_DRAW);
+      chunk.meshes[k] = { buf: buf, n: mesh[k].length / 6 };
+    }
+    chunk.dirty = false;
+  }
+  function dropMesh(chunk) {
+    if (chunk.meshes) for (const k in chunk.meshes) gl.deleteBuffer(chunk.meshes[k].buf);
+    chunk.meshes = null;
+  }
+  function drawPass(chunks, pass) {
+    for (let i = 0; i < chunks.length; i++) {
+      const m = chunks[i].meshes ? chunks[i].meshes[pass] : null;
+      if (!m) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, m.buf);
+      gl.vertexAttribPointer(loc.a_pos, 3, gl.FLOAT, false, 24, 0);
+      gl.vertexAttribPointer(loc.a_uv, 2, gl.FLOAT, false, 24, 12);
+      gl.vertexAttribPointer(loc.a_shade, 1, gl.FLOAT, false, 24, 20);
+      gl.drawArrays(gl.TRIANGLES, 0, m.n);
+    }
+  }
+
+  function mat4Perspective(fovy, aspect, near, far) {
+    const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+    return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+  }
+  function mat4Mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+      o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    }
+    return o;
+  }
+  function mat4RotY(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
+  }
+  function mat4RotX(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return new Float32Array([1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]);
+  }
+  function mat4Trans(v) {
+    return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -v[0], -v[1], -v[2], 1]);
+  }
+
+  const world = makeWorld(seed);
+  const player = makePlayer(world, 8.5, 8.5);
+  player.spawn();
+  const inv = {
+    creative: false,
+    hotbar: [null, null, null, null, null, null, null, null, null],
+    selected: 0,
+    counts: {},
+    open: false,
+    craft: [],
+    craftSize: 2,
+    cursor: null,
+    toggleMode: function () { this.creative = !this.creative; },
+    current: function () { return this.hotbar[this.selected]; },
+    add: function (bid, n) {
+      const blk = BLOCKS[bid];
+      const drop = (blk && blk.drop !== null && blk.drop !== undefined) ? blk.drop : bid;
+      this.counts[drop] = (this.counts[drop] || 0) + (n || 1);
+      if (this.hotbar.indexOf(drop) < 0) {
+        const i = this.hotbar.indexOf(null);
+        if (i >= 0) this.hotbar[i] = drop;
+      }
+    },
+    take: function (bid) {
+      if (this.creative) return true;
+      const have = this.counts[bid] || 0;
+      if (have <= 0 || bid !== this.current()) return false;
+      if (have === 1) { delete this.counts[bid]; this.hotbar[this.selected] = null; }
+      else this.counts[bid] = have - 1;
+      return true;
+    },
+  };
+
+  const mobs = [];
+  const furnaces = new Map();
+  let attackCd = 0, spawnTimer = 2, furnaceOpen = false, curFurnace = null;
+  let frInput = null, frFuel = null, frOutput = null;
+  let toast = null;
+  function showToast(msg) { toast = { msg: msg, t: 2.5 }; }
+
+  const mobTemplate = { pig: buildMobTemplate("pig"), sheep: buildMobTemplate("sheep"), cow: buildMobTemplate("cow") };
+  const mobBuf = gl.createBuffer();
+
+  function updateMobs(dt) {
+    for (let i = mobs.length - 1; i >= 0; i--) {
+      const m = mobs[i];
+      mobAI(m, world, dt);
+      const dx = m.x - player.x, dz = m.z - player.z;
+      const despawnD = RD * 16 + 24;
+      if (m.dead || dx * dx + dz * dz > despawnD * despawnD) mobs.splice(i, 1);
+    }
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnTimer = 1;
+      if (mobs.length < 10) trySpawnMob();
+    }
+  }
+
+  function trySpawnMob() {
+    const pcx = Math.floor(player.x) >> 4, pcz = Math.floor(player.z) >> 4;
+    const dx = Math.floor(Math.random() * (2 * RD + 1)) - RD;
+    const dz = Math.floor(Math.random() * (2 * RD + 1)) - RD;
+    if (dx === 0 && dz === 0) return;
+    const c = world.chunks.get(world.key(pcx + dx, pcz + dz));
+    if (!c || !c.meshes) return;
+    const lx = Math.floor(Math.random() * 16), lz = Math.floor(Math.random() * 16);
+    let gy = -1;
+    for (let y = HEIGHT - 1; y >= 0; y--) {
+      const b = c.data[(lx * HEIGHT + y) * 16 + lz];
+      if (b !== AIR && b !== WATER) { if (b === GRASS) gy = y; break; }
+    }
+    if (gy < 0) return;
+    const type = ["pig", "sheep", "cow"][Math.floor(Math.random() * 3)];
+    mobs.push(makeMob(type, c.cx * 16 + lx + 0.5, gy - YO + 1, c.cz * 16 + lz + 0.5));
+  }
+
+  function drawMobs() {
+    if (!mobs.length) return;
+    const all = [];
+    for (let i = 0; i < mobs.length; i++) {
+      const m = mobs[i], tpl = mobTemplate[m.type];
+      const c = Math.cos(m.yaw), s = Math.sin(m.yaw);
+      for (let j = 0; j < tpl.length; j += 6) {
+        const px = tpl[j], py = tpl[j + 1], pz = tpl[j + 2];
+        all.push(m.x + px * c - pz * s, m.y + py, m.z + px * s + pz * c, tpl[j + 3], tpl[j + 4], tpl[j + 5]);
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, mobBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(all), gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(loc.a_pos, 3, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribPointer(loc.a_uv, 2, gl.FLOAT, false, 24, 12);
+    gl.vertexAttribPointer(loc.a_shade, 1, gl.FLOAT, false, 24, 20);
+    gl.drawArrays(gl.TRIANGLES, 0, all.length / 6);
+  }
+
+  function drawPlayerShadow(mvp) {
+    if (!shadowProg) return;
+    const bx = Math.floor(player.x), bz = Math.floor(player.z);
+    let found = -1;
+    for (let y = Math.floor(player.y); y >= -YO; y--) {
+      if (Math.floor(player.y) - y > 24) break;
+      if (world.isSolid(bx, y, bz)) { found = y; break; }
+    }
+    if (found < 0) return;
+    const sy = found + 1.03, r = 0.5;
+    const x = player.x, z = player.z;
+    const verts = new Float32Array([
+      x - r, sy, z - r,  x + r, sy, z - r,  x + r, sy, z + r,
+      x - r, sy, z - r,  x + r, sy, z + r,  x - r, sy, z + r,
+    ]);
+    gl.bindBuffer(gl.ARRAY_BUFFER, shadowBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+    gl.useProgram(shadowProg);
+    gl.uniformMatrix4fv(sLoc.u_mvp, false, mvp);
+    gl.uniform1f(sLoc.u_alpha, 0.28);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.enableVertexAttribArray(sLoc.a_pos);
+    gl.vertexAttribPointer(sLoc.a_pos, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.useProgram(prog);
+  }
+
+  function openFurnace(pos) {
+    const k = pos[0] + "," + pos[1] + "," + pos[2];
+    let f = furnaces.get(k);
+    if (!f) {
+      f = { input: null, fuel: null, output: null, burn: 0, burnMax: 1, cook: 0 };
+      furnaces.set(k, f);
+    }
+    curFurnace = f;
+    furnaceOpen = true;
+    if (document.exitPointerLock) document.exitPointerLock();
+  }
+
+  function closeFurnace() {
+    if (curFurnace) {
+      if (curFurnace.input !== null && curFurnace.input !== undefined) inv.add(curFurnace.input);
+      if (curFurnace.fuel !== null && curFurnace.fuel !== undefined) inv.add(curFurnace.fuel);
+    }
+    curFurnace = null;
+    furnaceOpen = false;
+  }
+
+  const offsets = [];
+  for (let dx = -RD - 1; dx <= RD + 1; dx++) for (let dz = -RD - 1; dz <= RD + 1; dz++)
+    offsets.push([dx, dz, dx * dx + dz * dz]);
+  offsets.sort(function (a, b) { return a[2] - b[2]; });
+
+  function streamChunks() {
+    const pcx = Math.floor(player.x) >> 4, pcz = Math.floor(player.z) >> 4;
+    let bg = 2, bm = 2;
+    for (let i = 0; i < offsets.length; i++) {
+      const dx = offsets[i][0], dz = offsets[i][1];
+      const cx = pcx + dx, cz = pcz + dz;
+      const k = world.key(cx, cz);
+      if (!world.chunks.has(k)) {
+        if (bg > 0) { world.getChunk(cx, cz); bg--; }
+        continue;
+      }
+      const ch = world.chunks.get(k);
+      if (ch.dirty && bm > 0 && Math.max(Math.abs(dx), Math.abs(dz)) <= RD) {
+        let ready = true;
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        for (let j = 0; j < 4; j++) {
+          if (!world.chunks.has(world.key(cx + dirs[j][0], cz + dirs[j][1]))) { ready = false; break; }
+        }
+        if (ready) { uploadMesh(ch, buildMesh(world, ch)); bm--; }
+      }
+    }
+    if (world.chunks.size > (2 * RD + 5) * (2 * RD + 5)) {
+      const toDelete = [];
+      for (const entry of world.chunks) {
+        if (Math.max(Math.abs(entry[1].cx - pcx), Math.abs(entry[1].cz - pcz)) > RD + 3) toDelete.push(entry[0]);
+      }
+      for (let i = 0; i < toDelete.length; i++) {
+        dropMesh(world.chunks.get(toDelete[i]));
+        world.chunks.delete(toDelete[i]);
+      }
+    }
+  }
+
+  function visibleChunks() {
+    const pcx = Math.floor(player.x) >> 4, pcz = Math.floor(player.z) >> 4;
+    const out = [];
+    for (let i = 0; i < offsets.length; i++) {
+      const dx = offsets[i][0], dz = offsets[i][1], d2 = offsets[i][2];
+      if (d2 > RD * RD + 1) continue;
+      const c = world.chunks.get(world.key(pcx + dx, pcz + dz));
+      if (c && c.meshes) out.push(c);
+    }
+    return out;
+  }
+
+  const mining = { tx: null, ty: null, tz: null, progress: 0, mouseDown: false };
+  function breakBlock(hit) {
+    world.setBlock(hit.pos[0], hit.pos[1], hit.pos[2], AIR);
+    if (!inv.creative) inv.add(hit.block);
+  }
+  function resetMining() {
+    mining.progress = 0; mining.tx = null; mining.ty = null; mining.tz = null;
+  }
+  function updateMining(dt) {
+    attackCd = Math.max(0, attackCd - dt);
+    if (!mining.mouseDown || inv.open || furnaceOpen || !locked) { resetMining(); return; }
+    const mh = pickMob(player, mobs);
+    if (mh) {
+      const bh = player.raycast();
+      if (!bh || mh.t < bh.dist) {
+        if (attackCd <= 0) {
+          attackCd = 0.35;
+          const held = inv.current();
+          const it = (held !== null && held !== undefined) ? ITEMS[held] : null;
+          const dmg = it && it.kind === "sword" ? 6 : (it && (it.kind === "pickaxe" || it.kind === "axe" || it.kind === "shovel") ? 4 : 2);
+          const m = mh.mob;
+          const dx = m.x - player.x, dz = m.z - player.z;
+          const l = Math.hypot(dx, dz) || 1;
+          if (hurtMob(m, dmg, Math.atan2(dx / l, -dz / l))) {
+            const drop = MOB_TYPES[m.type].drop;
+            inv.add(drop, 1);
+            showToast("+1 " + ITEMS[drop].name);
+            mobs.splice(mobs.indexOf(m), 1);
+          }
+        }
+        return;
+      }
+    }
+    const hit = player.raycast();
+    if (!hit || BLOCKS[hit.block].hard === Infinity) { resetMining(); return; }
+    if (inv.creative) { breakBlock(hit); resetMining(); return; }
+    const px = hit.pos[0], py = hit.pos[1], pz = hit.pos[2];
+    if (mining.tx !== px || mining.ty !== py || mining.tz !== pz) {
+      mining.tx = px; mining.ty = py; mining.tz = pz; mining.progress = 0;
+    }
+    let speed = 1;
+    const held = inv.current();
+    const it = (held !== null && held !== undefined) ? ITEMS[held] : null;
+    if (it && (it.kind === "pickaxe" || it.kind === "axe" || it.kind === "shovel") &&
+      BLOCKS[hit.block].tool === it.kind) speed = TIER_SPEED[it.tier] || 1;
+    mining.progress += dt * speed / BLOCKS[hit.block].hard;
+    if (mining.progress >= 1) { breakBlock(hit); resetMining(); }
+  }
+  function openInv(size) {
+    inv.open = true; inv.craftSize = size;
+    inv.craft = new Array(size * size).fill(null);
+    if (document.exitPointerLock) document.exitPointerLock();
+  }
+  function closeInv() {
+    for (let i = 0; i < inv.craft.length; i++) inv.craft[i] = null;
+    inv.cursor = null;
+    inv.open = false;
+  }
+  function tryPlace() {
+    const hit = player.raycast();
+    if (!hit) return;
+    if (hit.block === CRAFTING_TABLE && !inv.creative) { openInv(3); return; }
+    if (hit.block === FURNACE && !inv.creative) { openFurnace(hit.pos); return; }
+    const held = inv.current();
+    const heldIt = (held !== null && held !== undefined) ? ITEMS[held] : null;
+    if (heldIt && heldIt.kind === "food") {
+      if (player.health < 10) {
+        player.health = Math.min(10, player.health + heldIt.food);
+        if (!inv.creative) inv.take(held);
+      }
+      return;
+    }
+    const tx = hit.pos[0] + hit.face[0], ty = hit.pos[1] + hit.face[1], tz = hit.pos[2] + hit.face[2];
+    const existing = world.getBlock(tx, ty, tz);
+    if (existing !== AIR && existing !== WATER) return;
+    const bid = inv.current();
+    if (bid === null || bid === undefined || ITEMS[bid]) return;
+    if (!inv.creative && !inv.take(bid)) return;
+    if (bid !== WATER) {
+      const hw = 0.3;
+      if (tx + 1 > player.x - hw && tx < player.x + hw &&
+          ty + 1 > player.y && ty < player.y + 1.8 &&
+          tz + 1 > player.z - hw && tz < player.z + hw) return;
+    }
+    world.setBlock(tx, ty, tz, bid);
+  }
+
+  const keys = { fwd: false, back: false, left: false, right: false, up: false, down: false };
+  let showHelp = false, locked = false, invRects = [], invItems = [], craftRects = [], hbRects = [], resultRect = null, mouseX = 0, mouseY = 0;
+
+  document.addEventListener("pointerlockchange", function () {
+    locked = document.pointerLockElement === canvas;
+  });
+  canvas.addEventListener("mousedown", function (e) {
+    if (!locked) {
+      if (!inv.open && !furnaceOpen) canvas.requestPointerLock();
+      return;
+    }
+    if (e.button === 0) mining.mouseDown = true;
+    else if (e.button === 2) tryPlace();
+  });
+  document.addEventListener("mouseup", function (e) {
+    if (e.button === 0) resetMining();
+    mining.mouseDown = false;
+  });
+  document.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  document.addEventListener("mousemove", function (e) {
+    mouseX = e.clientX; mouseY = e.clientY;
+    if (!locked || inv.open) return;
+    player.yaw += e.movementX * 0.0025;
+    player.pitch -= e.movementY * 0.0025;
+    player.pitch = Math.max(-1.55, Math.min(1.55, player.pitch));
+  });
+  document.addEventListener("wheel", function (e) {
+    if (inv.open) return;
+    inv.selected = (inv.selected + (e.deltaY > 0 ? 1 : -1) + 9) % 9;
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.code === "KeyW") keys.fwd = true;
+    if (e.code === "KeyS") keys.back = true;
+    if (e.code === "KeyA") keys.left = true;
+    if (e.code === "KeyD") keys.right = true;
+    if (e.code === "Space") { keys.up = true; e.preventDefault(); }
+    if (e.code === "ShiftLeft") keys.down = true;
+    if (e.code === "ControlLeft" || e.code === "ControlRight") keys.sprint = true;
+    if (e.code === "KeyG") inv.toggleMode();
+    if (e.code === "KeyF") { player.flying = !player.flying; player.vy = 0; }
+    if (e.code === "KeyH") showHelp = !showHelp;
+    if (e.code === "KeyE") {
+      if (inv.open) { closeInv(); canvas.requestPointerLock(); }
+      else if (furnaceOpen) { closeFurnace(); canvas.requestPointerLock(); }
+      else openInv(2);
+    }
+    if (e.code === "Escape") {
+      if (inv.open) { closeInv(); canvas.requestPointerLock(); }
+      else if (furnaceOpen) { closeFurnace(); canvas.requestPointerLock(); }
+    }
+    if (e.code.indexOf("Digit") === 0) {
+      const n = parseInt(e.code.slice(5), 10);
+      if (n >= 1 && n <= 9) inv.selected = n - 1;
+    }
+  });
+  document.addEventListener("keyup", function (e) {
+    if (e.code === "KeyW") keys.fwd = false;
+    if (e.code === "KeyS") keys.back = false;
+    if (e.code === "KeyA") keys.left = false;
+    if (e.code === "KeyD") keys.right = false;
+    if (e.code === "Space") keys.up = false;
+    if (e.code === "ShiftLeft") keys.down = false;
+    if (e.code === "ControlLeft" || e.code === "ControlRight") keys.sprint = false;
+  });
+  function insideRect(e, r) {
+    return !!r && e.clientX >= r[0] && e.clientX <= r[0] + r[2] && e.clientY >= r[1] && e.clientY <= r[1] + r[2];
+  }
+  window.addEventListener("mousedown", function (e) {
+    if ((!inv.open && !furnaceOpen) || locked) return;
+    let hitUI = false;
+    if (furnaceOpen && curFurnace) {
+      if (insideRect(e, frInput)) {
+        const cur = inv.cursor, cell = curFurnace.input;
+        curFurnace.input = (cur !== null && cur !== undefined) ? cur : null;
+        inv.cursor = (cell !== null && cell !== undefined) ? cell : null;
+        hitUI = true;
+      } else if (insideRect(e, frFuel)) {
+        const cur = inv.cursor, cell = curFurnace.fuel;
+        curFurnace.fuel = (cur !== null && cur !== undefined) ? cur : null;
+        inv.cursor = (cell !== null && cell !== undefined) ? cell : null;
+        hitUI = true;
+      } else if (insideRect(e, frOutput)) {
+        if (curFurnace.output !== null && curFurnace.output !== undefined) {
+          inv.add(curFurnace.output);
+          curFurnace.output = null;
+        }
+        hitUI = true;
+      }
+    } else if (insideRect(e, resultRect)) {
+      const res = matchRecipe(inv.craft, inv.craftSize);
+      if (res) {
+        for (let i = 0; i < inv.craft.length; i++) {
+          if (inv.craft[i] !== null && inv.craft[i] !== undefined) {
+            if (!inv.creative && (inv.counts[inv.craft[i]] || 0) > 0) {
+              inv.counts[inv.craft[i]]--;
+              if (inv.counts[inv.craft[i]] <= 0) {
+                delete inv.counts[inv.craft[i]];
+                const hb = inv.hotbar.indexOf(inv.craft[i]);
+                if (hb >= 0) inv.hotbar[hb] = null;
+              }
+            }
+            inv.craft[i] = null;
+          }
+        }
+        inv.add(res.id, res.count);
+      }
+      hitUI = true;
+    } else {
+      for (let i = 0; i < craftRects.length; i++) {
+        if (insideRect(e, craftRects[i])) {
+          const cell = inv.craft[i], cur = inv.cursor;
+          inv.craft[i] = (cur !== null && cur !== undefined) ? cur : null;
+          inv.cursor = (cell !== null && cell !== undefined) ? cell : null;
+          hitUI = true;
+          break;
+        }
+      }
+      if (!hitUI) for (let i = 0; i < hbRects.length; i++) {
+        if (insideRect(e, hbRects[i])) {
+          const held = inv.hotbar[i], cur = inv.cursor;
+          inv.hotbar[i] = (cur !== null && cur !== undefined) ? cur : null;
+          inv.cursor = (held !== null && held !== undefined) ? held : null;
+          hitUI = true;
+          break;
+        }
+      }
+      if (!hitUI) for (let i = 0; i < invRects.length; i++) {
+        const r = invRects[i];
+        if (r[0] <= e.clientX && e.clientX <= r[0] + r[2] && r[1] <= e.clientY && e.clientY <= r[1] + r[2]) {
+          const bid = invItems[i];
+          if (inv.creative) inv.hotbar[inv.selected] = bid;
+          else if (bid !== null && bid !== undefined && (inv.counts[bid] || 0) > 0) {
+            if (inv.cursor === null || inv.cursor === undefined) inv.cursor = bid;
+          }
+          hitUI = true;
+          break;
+        }
+      }
+    }
+    if (!hitUI) {
+      if (furnaceOpen) { closeFurnace(); canvas.requestPointerLock(); }
+      else { closeInv(); canvas.requestPointerLock(); }
+    }
+  });
+
+  const hctx = hud.getContext("2d");
+  function resize() {
+    canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+    hud.width = window.innerWidth; hud.height = window.innerHeight;
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    makeTargets();
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  function icon(bid, x, y, s) {
+    const it = ITEMS[bid];
+    if (it) { if (it.kind === "food") drawFood(it, x, y, s); else drawTool(it, x, y, s); return; }
+    const tIdx = TILE_INDEX[BLOCKS[bid].side];
+    hctx.imageSmoothingEnabled = true;
+    hctx.drawImage(atlasCanvas, (tIdx % 16) * TILE_PX, Math.floor(tIdx / 16) * TILE_PX, TILE_PX, TILE_PX, x, y, s, s);
+  }
+
+  function drawTool(it, x, y, s) {
+    hctx.save();
+    hctx.translate(x, y);
+    const u = s / 16;
+    function rect(px, py, pw, ph, c) {
+      hctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+      hctx.fillRect(px * u, py * u, pw * u, ph * u);
+    }
+    const HANDLE = [104, 78, 47], GUARD = [60, 44, 26];
+    const mat = TIER_COLORS[it.tier] || [200, 200, 200];
+    if (it.kind === null) {
+      for (let i = 0; i < 6; i++) rect(4 + i, 12 - i, 2, 2, HANDLE);
+    } else if (it.kind === "pickaxe") {
+      for (let i = 0; i < 7; i++) rect(4 + i, 12 - i, 2, 2, HANDLE);
+      rect(3, 2, 10, 2, mat); rect(2, 4, 2, 3, mat); rect(12, 4, 2, 3, mat);
+    } else if (it.kind === "axe") {
+      for (let i = 0; i < 7; i++) rect(4 + i, 12 - i, 2, 2, HANDLE);
+      rect(7, 2, 5, 5, mat); rect(6, 4, 2, 3, mat);
+    } else if (it.kind === "shovel") {
+      for (let i = 0; i < 7; i++) rect(4 + i, 12 - i, 2, 2, HANDLE);
+      rect(9, 2, 4, 5, mat); rect(10, 7, 2, 2, mat);
+    } else if (it.kind === "sword") {
+      for (let i = 0; i < 6; i++) rect(6 + i, 9 - i, 2, 2, mat);
+      rect(4, 10, 5, 2, GUARD); rect(2, 12, 3, 2, HANDLE);
+    } else if (it.kind === "coal") {
+      rect(4, 5, 8, 7, [40, 40, 40]); rect(3, 7, 10, 4, [40, 40, 40]); rect(5, 4, 5, 2, [40, 40, 40]);
+      rect(5, 6, 3, 2, [74, 74, 74]); rect(9, 9, 2, 2, [24, 24, 24]);
+    }
+    hctx.restore();
+  }
+
+  const FOOD_PIX = {
+    porkchop: ["...DDDD...", "..DMMMMD..", ".DMLMMMMD.", ".DMMMMMMD.", "..DMMMMD..", "..DMMMD...", ".DBBDD....", "BBB......."],
+    mutton: ["....DDDD..", "...DMMMMD.", "..DMLMMMD.", "..DMMMMMD.", "...DMMD...", "...BDD....", "..BB......", ".BB......."],
+    beef: ["..........", ".DDDDDDDD.", "DMLMMMMMDD", "DMMMMMMMMD", "DMMMMMMMD.", ".DDDDDDD..", "..........", ".........."],
+  };
+  function drawFood(it, x, y, s) {
+    const map = FOOD_PIX[it.shape];
+    const u = s / 10;
+    const rawCol = { porkchop: [236, 120, 110], mutton: [196, 60, 60], beef: [176, 44, 44] };
+    const cookCol = { porkchop: [184, 116, 64], mutton: [164, 92, 52], beef: [148, 84, 48] };
+    const M = (it.raw ? rawCol : cookCol)[it.shape] || [200, 100, 100];
+    const D = [M[0] * 0.55, M[1] * 0.55, M[2] * 0.55];
+    const L = [Math.min(255, M[0] * 1.2 + 40), Math.min(255, M[1] * 1.2 + 40), Math.min(255, M[2] * 1.2 + 40)];
+    const BN = [238, 234, 214];
+    const cols = { M: M, D: D, L: L, B: BN };
+    for (let r = 0; r < map.length; r++) for (let c = 0; c < map[r].length; c++) {
+      const ch = map[r][c];
+      if (ch === ".") continue;
+      const cc = cols[ch];
+      hctx.fillStyle = "rgb(" + (cc[0] | 0) + "," + (cc[1] | 0) + "," + (cc[2] | 0) + ")";
+      hctx.fillRect(x + c * u, y + r * u, u + 0.5, u + 0.5);
+    }
+  }
+
+  function drawHeart(x, y, s, fill) {
+    const pat = ["0110110", "1111111", "1111111", "0111110", "0011100", "0001000"];
+    const cw = s / 7, chh = s / 6;
+    function cells(maxCol, color) {
+      hctx.fillStyle = color;
+      for (let r = 0; r < pat.length; r++) for (let c = 0; c < 7; c++) {
+        if (pat[r][c] === "1" && c < maxCol) hctx.fillRect(x + c * cw, y + r * chh, cw + 0.5, chh + 0.5);
+      }
+    }
+    cells(7, "#3a3a3a");
+    if (fill === 2) cells(7, "#e3393c");
+    else if (fill === 1) cells(4, "#e3393c");
+  }
+
+  function drawHud(fps) {
+    const w = hud.width, h = hud.height;
+    hctx.clearRect(0, 0, w, h);
+    craftRects = []; hbRects = []; resultRect = null; frInput = null; frFuel = null; frOutput = null;
+
+    const biome = world.gen.fieldsAt(Math.floor(player.x), Math.floor(player.z))[0];
+    const lines = [
+      "PyCraft 2 JS  " + BIOME_NAMES[biome] + "  (seed " + seed + ")",
+      "XYZ " + Math.floor(player.x) + " " + Math.floor(player.y) + " " + Math.floor(player.z) +
+        "   " + (inv.creative ? "Creative" : "Survival") + "   Fly " + (player.flying ? "ON" : "OFF") + " (F)",
+      "E inventory   H help",
+    ];
+    hctx.font = "bold 14px monospace";
+    for (let i = 0; i < lines.length; i++) {
+      const tw = hctx.measureText(lines[i]).width;
+      hctx.fillStyle = "rgba(0,0,0,0.45)";
+      hctx.fillRect(8, 8 + i * 22, tw + 10, 20);
+      hctx.fillStyle = "#fff";
+      hctx.fillText(lines[i], 13, 23 + i * 22);
+    }
+    hctx.font = "12px monospace";
+    hctx.fillStyle = "#fff";
+    hctx.fillText(fps + " fps", w - 60, 22);
+
+    const cx = w / 2, cy = h / 2;
+    hctx.fillStyle = "rgba(255,255,255,0.8)";
+    hctx.fillRect(cx - 10, cy - 1, 20, 2);
+    hctx.fillRect(cx - 1, cy - 10, 2, 20);
+
+    if (mining.progress > 0 && mining.tx !== null) {
+      const bw = 64;
+      hctx.fillStyle = "rgba(0,0,0,0.55)";
+      hctx.fillRect(cx - bw / 2, cy + 16, bw, 7);
+      hctx.fillStyle = "#fff";
+      hctx.fillRect(cx - bw / 2 + 1, cy + 17, (bw - 2) * Math.min(mining.progress, 1), 5);
+    }
+
+    const size = 46, gap = 4;
+    const total = 9 * size + 8 * gap;
+    const hx = (w - total) / 2, hy = h - size - 12;
+    for (let i = 0; i < 9; i++) {
+      const x = hx + i * (size + gap);
+      hctx.fillStyle = "rgba(0,0,0,0.55)";
+      hctx.fillRect(x, hy, size, size);
+      hctx.strokeStyle = i === inv.selected ? "#fff" : "#787878";
+      hctx.lineWidth = 2;
+      hctx.strokeRect(x, hy, size, size);
+      const bid = inv.hotbar[i];
+      if (bid !== null && bid !== undefined) {
+        icon(bid, x + 6, hy + 6, size - 12);
+        if (!inv.creative) {
+          const n = inv.counts[bid] || 0;
+          if (n > 0) {
+            hctx.fillStyle = "#fff";
+            hctx.font = "12px monospace";
+            hctx.fillText(String(n), x + size - 16, hy + size - 6);
+          }
+        }
+      }
+      if (inv.open && !inv.creative) hbRects.push([x, hy, size]);
+    }
+    hctx.fillStyle = "#fff";
+    hctx.font = "12px monospace";
+    hctx.fillText(inv.creative ? "CREATIVE" : "SURVIVAL", hx, hy - 8);
+
+    if (!inv.creative) {
+      for (let i = 0; i < 10; i++) {
+        const fill = player.health >= i + 1 ? 2 : (player.health > i ? 1 : 0);
+        drawHeart(hx + i * 18, hy - 22, 14, fill);
+      }
+    }
+
+    if (inv.open) {
+      const items = inv.creative ? CREATIVE_PALETTE.slice() : Object.keys(inv.counts).map(Number).sort(function (a, b) { return a - b; });
+      const cols = 9;
+      const rows = Math.ceil(items.length / cols);
+      const gw = cols * size + (cols - 1) * gap, gh = rows * size + (rows - 1) * gap;
+      const px0 = (w - gw) / 2, py0 = (h - gh) / 2;
+      hctx.fillStyle = "rgba(0,0,0,0.6)";
+      hctx.fillRect(0, 0, w, h);
+      hctx.fillStyle = "rgba(30,30,36,0.94)";
+      hctx.fillRect(px0 - 12, py0 - 44, gw + 24, gh + 76);
+      hctx.fillStyle = "#fff";
+      hctx.font = "bold 18px monospace";
+      hctx.fillText(inv.creative ? "Creative Inventory" : "Inventory", px0, py0 - 16);
+      hctx.font = "12px monospace";
+      hctx.fillStyle = "#ccc";
+      hctx.fillText("click item: pick up / place   click result: craft   E/Esc: close", px0, py0 + gh + 22);
+      invRects = []; invItems = items;
+      for (let i = 0; i < items.length; i++) {
+        const r = Math.floor(i / cols), c = i % cols;
+        const x = px0 + c * (size + gap), y = py0 + r * (size + gap);
+        hctx.fillStyle = "rgba(60,60,66,0.85)";
+        hctx.fillRect(x, y, size, size);
+        hctx.strokeStyle = "#6e6e6e";
+        hctx.lineWidth = 1;
+        hctx.strokeRect(x, y, size, size);
+        icon(items[i], x + 6, y + 6, size - 12);
+        if (!inv.creative) {
+          hctx.fillStyle = "#fff";
+          hctx.font = "12px monospace";
+          hctx.fillText(String(inv.counts[items[i]] || 0), x + size - 16, y + size - 6);
+        }
+        invRects.push([x, y, size]);
+      }
+
+      const n = inv.craftSize, cs = 44, cg = 4;
+      const cw = n * cs + (n - 1) * cg;
+      const gx = Math.round((w - cw) / 2) - 48;
+      const gy = py0 - 44 - cs * n - 40;
+      hctx.fillStyle = "rgba(30,30,36,0.94)";
+      hctx.fillRect(gx - 14, gy - 24, cw + 190, n * (cs + cg) - cg + 48);
+      hctx.fillStyle = "#fff";
+      hctx.font = "bold 14px monospace";
+      hctx.fillText(n === 3 ? "Crafting Table (3x3)" : "Crafting (2x2)", gx, gy - 8);
+      craftRects = [];
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+        const x = gx + c * (cs + cg), y = gy + r * (cs + cg);
+        hctx.fillStyle = "rgba(60,60,66,0.9)";
+        hctx.fillRect(x, y, cs, cs);
+        hctx.strokeStyle = "#6e6e6e";
+        hctx.lineWidth = 1;
+        hctx.strokeRect(x, y, cs, cs);
+        const cell = inv.craft[r * n + c];
+        if (cell !== null && cell !== undefined) icon(cell, x + 6, y + 6, cs - 12);
+        craftRects.push([x, y, cs]);
+      }
+      const arX = gx + cw + 14, arY = gy + (n * (cs + cg) - cg) / 2;
+      hctx.fillStyle = "#ddd";
+      hctx.font = "bold 22px monospace";
+      hctx.fillText("\u2192", arX, arY + 8);
+      const rx = gx + cw + 46, ry = gy + (n * (cs + cg) - cg) / 2;
+      const res = matchRecipe(inv.craft, n);
+      hctx.fillStyle = "rgba(60,60,66,0.9)";
+      hctx.fillRect(rx, ry, cs, cs);
+      hctx.strokeStyle = res ? "#fff" : "#6e6e6e";
+      hctx.lineWidth = 2;
+      hctx.strokeRect(rx, ry, cs, cs);
+      if (res) {
+        icon(res.id, rx + 6, ry + 6, cs - 12);
+        hctx.fillStyle = "#fff";
+        hctx.font = "12px monospace";
+        hctx.fillText(String(res.count), rx + cs - 16, ry + cs - 6);
+      }
+      resultRect = [rx, ry, cs];
+    }
+
+    if (furnaceOpen && curFurnace) {
+      const cs = 44;
+      const gx = Math.round(w / 2) - 120, gy = Math.round(h / 2) - 90;
+      hctx.fillStyle = "rgba(0,0,0,0.6)";
+      hctx.fillRect(0, 0, w, h);
+      hctx.fillStyle = "rgba(30,30,36,0.94)";
+      hctx.fillRect(gx - 14, gy - 40, 300, 190);
+      hctx.fillStyle = "#fff";
+      hctx.font = "bold 18px monospace";
+      hctx.fillText("Furnace", gx, gy - 14);
+      hctx.font = "12px monospace";
+      hctx.fillStyle = "#ccc";
+      hctx.fillText("top: food to cook   bottom: fuel   E/Esc: close", gx, gy + 152);
+
+      function fslot(x, y, id) {
+        hctx.fillStyle = "rgba(60,60,66,0.9)";
+        hctx.fillRect(x, y, cs, cs);
+        hctx.strokeStyle = "#6e6e6e";
+        hctx.lineWidth = 1;
+        hctx.strokeRect(x, y, cs, cs);
+        if (id !== null && id !== undefined) icon(id, x + 6, y + 6, cs - 12);
+      }
+      fslot(gx, gy, curFurnace.input);
+      fslot(gx, gy + cs + 40, curFurnace.fuel);
+      frInput = [gx, gy, cs];
+      frFuel = [gx, gy + cs + 40, cs];
+
+      const fh = Math.max(0, Math.min(1, curFurnace.burn / (curFurnace.burnMax || 1)));
+      hctx.fillStyle = "rgba(60,60,66,0.9)";
+      hctx.fillRect(gx + cs + 12, gy + 24, 16, 26);
+      hctx.fillStyle = "#e08020";
+      hctx.fillRect(gx + cs + 12, gy + 24 + 26 * (1 - fh), 16, 26 * fh);
+
+      const cf = Math.max(0, Math.min(1, curFurnace.cook / COOK_TIME));
+      hctx.fillStyle = "#ddd";
+      hctx.font = "bold 22px monospace";
+      hctx.fillText("\u2192", gx + cs + 40, gy + cs / 2 + 26);
+      hctx.fillStyle = "#e0c020";
+      hctx.fillRect(gx + cs + 38, gy + cs / 2 + 32, 40 * cf, 4);
+
+      fslot(gx + 150, gy + 24, curFurnace.output);
+      frOutput = [gx + 150, gy + 24, cs];
+    }
+
+    if (showHelp) {
+      const lines2 = [
+        "WASD move   Space jump/up   Shift down   Ctrl sprint",
+        "hold LMB mine / hit mobs   RMB place / eat / open crafting table & furnace   1-9 / wheel: hotbar",
+        "E inventory (2x2 craft)   G creative/survival   F fly   H help   click outside panels to close them",
+      ];
+      const by = hy - 112;
+      hctx.fillStyle = "rgba(0,0,0,0.5)";
+      hctx.fillRect(0, by, w, 80);
+      hctx.fillStyle = "#fff";
+      hctx.font = "13px monospace";
+      for (let i = 0; i < lines2.length; i++) {
+        const tw = hctx.measureText(lines2[i]).width;
+        hctx.fillText(lines2[i], (w - tw) / 2, by + 22 + i * 22);
+      }
+    }
+
+    if (toast) {
+      hctx.font = "bold 14px monospace";
+      const tw = hctx.measureText(toast.msg).width;
+      hctx.fillStyle = "rgba(0,0,0,0.55)";
+      hctx.fillRect(w / 2 - tw / 2 - 10, h * 0.3, tw + 20, 24);
+      hctx.fillStyle = "#fff";
+      hctx.fillText(toast.msg, w / 2 - tw / 2, h * 0.3 + 17);
+    }
+
+    if ((inv.open || furnaceOpen) && inv.cursor !== null && inv.cursor !== undefined) icon(inv.cursor, mouseX - 16, mouseY - 16, 32);
+  }
+
+  let last = performance.now(), fpsAccum = 0, fpsFrames = 0, fps = 0;
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+    fpsAccum += dt; fpsFrames++;
+    if (fpsAccum >= 0.5) { fps = Math.round(fpsFrames / fpsAccum); fpsAccum = 0; fpsFrames = 0; }
+
+    player.update(dt, keys, keys.sprint === true);
+    updateMining(dt);
+    updateMobs(dt);
+    for (const f of furnaces.values()) tickFurnace(f, dt);
+    if (toast) { toast.t -= dt; if (toast.t <= 0) toast = null; }
+    streamChunks();
+
+    const fogEnd = RD * 16 - 4;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targets ? targets.scene.fbo : null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(FOG[0], FOG[1], FOG[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(prog);
+
+    const proj = mat4Perspective(75 * Math.PI / 180, canvas.width / canvas.height, 0.1, 600);
+    let view = mat4Mul(mat4RotX(-player.pitch), mat4RotY(player.yaw));
+    view = mat4Mul(view, mat4Trans(player.eyePos()));
+    const mvp = mat4Mul(proj, view);
+
+    gl.uniformMatrix4fv(loc.u_mvp, false, mvp);
+    gl.uniform3fv(loc.u_cam, new Float32Array(player.eyePos()));
+    gl.uniform3fv(loc.u_fogColor, new Float32Array(FOG));
+    gl.uniform1f(loc.u_fogStart, fogEnd * 0.55);
+    gl.uniform1f(loc.u_fogEnd, fogEnd);
+    gl.uniform1f(loc.u_time, now / 1000);
+    gl.uniform1f(loc.u_wave, 0.0);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+
+    gl.enableVertexAttribArray(loc.a_pos);
+    gl.enableVertexAttribArray(loc.a_uv);
+    gl.enableVertexAttribArray(loc.a_shade);
+
+    const chunks = visibleChunks();
+    gl.disable(gl.BLEND);
+    drawPass(chunks, "opaque");
+    drawPass(chunks, "cutout");
+    drawMobs();
+    drawPlayerShadow(mvp);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform1f(loc.u_alpha, 0.8);
+    gl.uniform1f(loc.u_wave, 1.0);
+    gl.depthMask(false);
+    drawPass(chunks, "water");
+    gl.depthMask(true);
+    gl.uniform1f(loc.u_alpha, 1.0);
+    gl.disable(gl.BLEND);
+
+    if (targets) drawBloom();
+
+    drawHud(fps);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+if (typeof document === "undefined") {
+  selfTest();
+} else {
+  window.addEventListener("load", function () {
+    try { init(); }
+    catch (e) {
+      if (window.__pycraftErr) window.__pycraftErr("PyCraft failed to start:\n" + (e && (e.stack || e.message) ? (e.stack || e.message) : String(e)));
+      else throw e;
+    }
+  });
+}
+</script>
+</body>
+</html>
